@@ -108,9 +108,7 @@ Always separate:
 - Behavior actually observed.
 - What is only inferred from reading code.
 
-Run the tests the change touches while working. At the end of any batch that
-changes code, run the full suite once, alone, with nothing else running
-(about 7 to 10 minutes on Aymen's machine as of 2026-11-24).
+Run the tests the change touches while working. Run the full suite locally only when Aymen asks. CI runs the full suite on every push.
 
 ## Git, safety and secrets
 
