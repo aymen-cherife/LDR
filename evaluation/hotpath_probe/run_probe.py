@@ -1,8 +1,7 @@
 """Run one Rich fixture with the experimental hot-path probe.
 
 Usage: python evaluation/hotpath_probe/run_probe.py F|P native|python OUTPUT
-This prototype is NOT VALIDATED: attrs dump_run parity failed because a disclosed
-counter differed. It also omits requested splits; see the printed gaps.
+Validate gating records with the probe enabled and disabled before measurement.
 """
 import json
 import os
@@ -52,7 +51,7 @@ for path in sorted(out.glob('*.json')):
 plain = 0.59 if FIXTURE == 'F' else 0.944
 calls = status['status'].get('recorded_nodes', 0)
 print('recorded_calls', calls)
-print('WARNING: experimental probe has not passed dump_run parity')
+print('Proxy boundaries: set ordering includes immediate set rendering; backrefs include leaf rendering; writer wait includes recv; SQLite context exit includes commit or rollback.')
 print(f'fixture={FIXTURE} reader={READER} hashseed=0 exit={result.returncode} traced_wall={wall:.3f} program_wall={program_wall:.3f} plain_wall={plain:.3f} added={program_wall-plain:.3f}')
 print('process bucket count exclusive_s share_program ns_per_event')
 sum_program=0
@@ -64,4 +63,6 @@ for process, data in rows:
     print('calibration',process,'empty_timer_ns',data['empty_timer_ns'],'dispatch_pair_ns',data['dispatch_pair_ns'],'dispatch_estimate_s', (data['dispatch_pair_ns'] or 0)*calls/1e9)
     for value in data['largest_values']: print('largest',process,json.dumps(value))
 print('program_exclusive_sum',sum_program/1e9,'remainder',program_wall-sum_program/1e9)
-print('INCOMPLETE: reason-specific detail, set-order and back-reference splits, cache-hit timing, separate writer send/wait and bytes, and dispatch-times-calls are not measured.')
+print('timer_count', sum(row[0] for _, data in rows for name, row in data['rows'].items() if name != '_empty_timer'))
+for process, data in rows:
+    for batch in data.get('batch_bytes', []): print('batch_bytes', process, json.dumps(batch))

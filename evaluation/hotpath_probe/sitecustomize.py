@@ -62,7 +62,7 @@ if OUT and (PROGRAM or SUPERVISOR):
         from ldr import tracer, fingerprint, node, call_stream, native_bridge, value_capture
         from ldr.sink import RemoteStore, _Client
         for name in ('_metadata', '_address_key', '_next_address', '_new_node', '_new_shadow',
-                     '_attach', '_start_capture', '_arguments', '_mutable_argument_evidence',
+                     '_attach', '_start_capture', '_arguments', '_argument_fingerprints', '_mutable_argument_evidence',
                      '_caller_receiver', '_matching_stack', '_close', '_send_sizes',
                      '_timing_parent', '_finish_timing'):
             wrap(tracer.Recorder, name, 'Recorder.' + name)
@@ -75,11 +75,46 @@ if OUT and (PROGRAM or SUPERVISOR):
         wrap(fingerprint, '_fingerprint_details', 'signature.walk')
         wrap(node._StateObjects, '__init__', 'state.prepass')
         wrap(node, '_state_value', 'state.render')
+        original_parts = node._state_parts
+        def state_parts(value, pieces, path, active):
+            branch = 'set_ordering_and_immediate_set_render' if type(value) in (set, frozenset) else 'backrefs_and_leaf_render' if id(value) in active or id(value) in active.first else 'immediate_render'
+            iterator = original_parts(value, pieces, path, active)
+            while True:
+                with clock.measure(role() + '.state.' + branch):
+                    try: child = next(iterator)
+                    except StopIteration: return
+                yield child
+        node._state_parts = state_parts
+        original_details = fingerprint.fingerprint_details
+        def details(*args, **kwargs):
+            before = fingerprint.STATS.walks
+            name = role() + '.signature.cache_dispatch'
+            prior = list(clock.rows.get(name, (0, 0)))
+            try:
+                with clock.measure(name):
+                    return original_details(*args, **kwargs)
+            finally:
+                after = clock.rows[name]
+                delta = [after[0] - prior[0], after[1] - prior[1]]
+                after[0] -= delta[0]; after[1] -= delta[1]
+                label = role() + ('.signature.cache_hit' if before == fingerprint.STATS.walks else '.signature.cache_miss')
+                row = clock.rows.setdefault(label, [0, 0])
+                row[0] += delta[0]; row[1] += delta[1]
+        fingerprint.fingerprint_details = tracer.fingerprint_details = details
         import heapq
         original_capture = call_stream.capture_value
         def measured_value(value, fingerprint_token):
+            frame = sys._getframe(1)
+            reason = 'unknown'
+            while frame:
+                loc = frame.f_locals
+                if loc.get('reasons'):
+                    reason = '+'.join(loc['reasons']); break
+                if isinstance(loc.get('detail'), str):
+                    reason = loc['detail']
+                frame = frame.f_back
             start = perf_counter_ns()
-            with clock.measure(role() + '.detail.capture'):
+            with clock.measure(role() + '.detail.' + reason):
                 result = original_capture(value, fingerprint_token)
             elapsed = perf_counter_ns() - start
             encoded = result[1]
@@ -102,7 +137,23 @@ if OUT and (PROGRAM or SUPERVISOR):
         call_stream.capture_value = measured_value
         wrap(RemoteStore, 'append_stream', 'RemoteStore.append_stream')
         wrap(_Client, 'send', 'writer.send')
-        wrap(_Client, 'request', 'writer.request_send_and_wait')
+        wrap(_Client, 'request', 'writer.request_overhead')
+        batch_bytes = []
+        original_client_init = _Client.__init__
+        class ConnectionProbe:
+            def __init__(self, connection): self.connection = connection
+            def send_bytes(self, buffer, *args, **kwargs):
+                batch_bytes.append({'role': role(), 'bytes': len(buffer)})
+                with clock.measure(role() + '.writer.send_bytes'):
+                    return self.connection.send_bytes(buffer, *args, **kwargs)
+            def recv_bytes(self, *args, **kwargs):
+                with clock.measure(role() + '.writer.wait_ack'):
+                    return self.connection.recv_bytes(*args, **kwargs)
+            def __getattr__(self, name): return getattr(self.connection, name)
+        def client_init(client, *args, **kwargs):
+            original_client_init(client, *args, **kwargs)
+            client.connection = ConnectionProbe(client.connection)
+        _Client.__init__ = client_init
         original_lock = call_stream.RLock
         class TimedLock:
             def __init__(self):
@@ -113,14 +164,12 @@ if OUT and (PROGRAM or SUPERVISOR):
                     ok = self.lock.acquire(*args, **kwargs)
                 if ok:
                     stack = getattr(self.local, 'stack', [])
-                    stack.append(perf_counter_ns()); self.local.stack = stack
+                    timer = clock.measure(role() + '.lock.hold'); timer.__enter__()
+                    stack.append(timer); self.local.stack = stack
                 return ok
             def release(self):
-                start = self.local.stack.pop()
-                elapsed = perf_counter_ns() - start
-                with clock.lock:
-                    row = clock.rows.setdefault(role() + '.lock.hold_inclusive', [0, 0])
-                    row[0] += 1; row[1] += elapsed
+                timer = self.local.stack.pop()
+                timer.__exit__(None, None, None)
                 return self.lock.release()
             def __enter__(self): self.acquire(); return self
             def __exit__(self, *args): self.release()
@@ -150,5 +199,5 @@ if OUT and (PROGRAM or SUPERVISOR):
     def save():
         Path(OUT).mkdir(parents=True, exist_ok=True)
         target = Path(OUT) / (('program' if PROGRAM else 'supervisor') + '-' + str(os.getpid()) + '.json')
-        target.write_text(json.dumps({'rows': clock.rows, 'empty_timer_ns': empty_ns, 'dispatch_pair_ns': dispatch_pair_ns, 'largest_values': sorted(largest, reverse=True)}), encoding='utf8')
+        target.write_text(json.dumps({'rows': clock.rows, 'empty_timer_ns': empty_ns, 'dispatch_pair_ns': dispatch_pair_ns, 'largest_values': sorted(largest, reverse=True), 'batch_bytes': batch_bytes if PROGRAM else []}), encoding='utf8')
     atexit.register(save)
