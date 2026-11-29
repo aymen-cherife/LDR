@@ -211,6 +211,7 @@ def supervise(rundir: str) -> int:
     run_id = None
     if sink is not None and sink.main_run:
         run_id = sink.main_run
+        _observe_first_call(state, sink, spec["started"])
     try:  # only the last runs of each target are kept (before the run is announced as finished)
         from .previous import keep_runs, prune as prune_runs
 
@@ -232,19 +233,27 @@ def supervise(rundir: str) -> int:
     return code
 
 
+def _observe_first_call(state: State, sink, launched: float) -> bool:
+    if state.fields.get("first_call_s") is not None:
+        return True
+    run = sink.runs.get(sink.main_run) if sink.main_run else None
+    if run is not None:
+        with run.lock:
+            calls = sum(worker["fingerprinted"] for worker in run.counts.values())
+        if calls:
+            try:
+                state.update(first_call_s=round(time.time() - launched, 2))
+            except OSError:
+                pass
+            return True
+    return False
+
+
 def _first_call(state: State, sink, launched: float) -> None:
     """The Python start time of this run: from the launch to the first recorded call."""
-    while state.fields.get("state") == "running":
-        run = sink.runs.get(sink.main_run) if sink.main_run else None
-        if run is not None:
-            with run.lock:
-                calls = sum(worker["fingerprinted"] for worker in run.counts.values())
-            if calls:
-                try:
-                    state.update(first_call_s=round(time.time() - launched, 2))
-                except OSError:
-                    pass
-                return
+    while True:
+        if _observe_first_call(state, sink, launched) or state.fields.get("state") != "running":
+            return
         time.sleep(0.02)
 
 
