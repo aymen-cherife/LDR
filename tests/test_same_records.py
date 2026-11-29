@@ -171,3 +171,13 @@ def test_summary_differences_are_reported_without_failing_gate(capsys):
     assert 'tmp_normalized' in output and '10' in output and '11' in output
     assert 'previous_load_s' in output
     assert not same_records.compare('attrs',side(10,'digest'),side(11,'other'))
+
+
+def test_call_timing_differences_printed_without_gating(capsys):
+    import json, same_records
+    columns = ['worker','ordinal','payload']
+    def side(elapsed):
+        return {'stream_calls': {'columns':columns,'rows':[['main',1,json.dumps({'elapsed_ms':elapsed,'timing':{'elapsed_ms':elapsed,'own_ms':elapsed,'children_ms':0,'suspended_ms':0}})]]}}
+    assert same_records.compare_raw_tables('fixture',side(1),side(2)) is None
+    text=capsys.readouterr().out
+    assert 'stream_calls.payload.elapsed_ms' in text and '"before": 1' in text and '"after": 2' in text

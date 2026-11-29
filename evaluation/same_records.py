@@ -322,6 +322,25 @@ def compare_raw_tables(name, before, after):
                 summaries.append({"field": "stream_summary", "before": old, "after": new})
     for item in summaries:
         print(json.dumps({"fixture": name, "non_gating": item}, default=str))
+    old_calls = before.get("stream_calls", {}).get("rows", [])
+    new_calls = after.get("stream_calls", {}).get("rows", [])
+    for old, new in itertools.zip_longest(old_calls, new_calls):
+        if not old or not new or old[:2] != new[:2]:
+            continue
+        try:
+            left, right = (json.loads(_raw_bytes(row[-1])) for row in (old, new))
+            for field in sorted(CLOCK_FIELDS):
+                if field[:2] != ("stream_calls", "payload"):
+                    continue
+                a, b = left, right
+                for part in field[2:]:
+                    a = a.get(part) if isinstance(a, dict) else None
+                    b = b.get(part) if isinstance(b, dict) else None
+                if a != b:
+                    print(json.dumps({"fixture": name, "non_gating": {"field": ".".join(field),
+                        "key": old[:2], "before": a, "after": b}}))
+        except (ValueError, TypeError):
+            pass
     for table in sorted(before.keys() | after.keys()):
         if table == "stream_summary":
             continue
