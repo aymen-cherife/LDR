@@ -10,7 +10,7 @@ rows removed; runs beyond ``keep_runs`` are deleted (at the end of a run, with a
 LDR's (another process, another file, a live run) is never touched: the line gives the number and
 the exact command to run, for Windows and for Linux.
 
-No dependency: Windows system calls through ctypes, /proc on Linux.
+No dependency: Windows and macOS system calls, /proc on Linux.
 
 It reports facts. There is no threshold in it: no CPU share is "busy", no start time is "slow", no
 age makes a run "old". A problem is something that is objectively wrong: a run whose process is
@@ -32,6 +32,7 @@ from . import processes
 
 SAMPLE_SECONDS = 1.0
 WINDOWS = os.name == "nt"
+DARWIN = sys.platform == "darwin"
 
 
 @dataclass
@@ -167,6 +168,24 @@ if WINDOWS:
         return handle or None
 
 
+def _darwin_processes():
+    """Read process names, parents and cumulative CPU time in one system snapshot."""
+    result = processes.run(['ps', '-axo', 'pid=,ppid=,comm=,time='], capture_output=True, text=True, check=True)
+    found = []
+    for line in result.stdout.splitlines():
+        try:
+            pid, parent, rest = line.strip().split(None, 2)
+            command, cpu = rest.rsplit(None, 1)
+            days, _, cpu = cpu.partition('-') if '-' in cpu else ('0', '', cpu)
+            seconds = 0.0
+            for part in cpu.split(':'):
+                seconds = seconds * 60 + float(part)
+            found.append((int(pid), int(parent), os.path.basename(command).lower(), int(days) * 86400 + seconds))
+        except (ValueError, IndexError):
+            continue
+    return found
+
+
 def process_identity(pid: int):
     """(start time as epoch seconds, executable name in lower case) of a live process, else None."""
     if not pid:
@@ -189,6 +208,15 @@ def process_identity(pid: int):
             return _seconds(created) - 11644473600, name
         finally:
             _k32.CloseHandle(handle)
+    if DARWIN:
+        result = processes.run(['ps', '-p', str(pid), '-o', 'lstart=', '-o', 'comm='], capture_output=True, text=True, env={**os.environ, 'LC_ALL': 'C'})
+        if result.returncode:
+            return None
+        try:
+            pieces = result.stdout.strip().split(None, 5)
+            return time.mktime(time.strptime(' '.join(pieces[:5]), '%a %b %d %H:%M:%S %Y')), os.path.basename(pieces[5]).lower()
+        except (ValueError, IndexError, OverflowError):
+            return None
     try:
         with open(f"/proc/{pid}/stat", "rb") as handle:
             fields = handle.read().rsplit(b")", 1)[1].split()
@@ -214,6 +242,8 @@ def list_processes() -> list[tuple[int, int, str]]:
             ok = _k32.Process32NextW(snapshot, ctypes.byref(entry))
         _k32.CloseHandle(snapshot)
         return found
+    if DARWIN:
+        return [(pid, parent, name) for pid, parent, name, _ in _darwin_processes()]
     for name in os.listdir("/proc"):
         if name.isdigit():
             try:
@@ -238,6 +268,8 @@ def _cpu_seconds(pid: int):
             return None
         finally:
             _k32.CloseHandle(handle)
+    if DARWIN:
+        return next((cpu for process, _, _, cpu in _darwin_processes() if process == pid), None)
     try:
         with open(f"/proc/{pid}/stat", "rb") as handle:
             fields = handle.read().rsplit(b")", 1)[1].split()
@@ -253,6 +285,21 @@ def _system_times():
         _k32.GetSystemTimes(*map(ctypes.byref, (idle, kernel, user)))
         total = _seconds(kernel) + _seconds(user)  # the kernel time includes the idle time
         return total - _seconds(idle), total
+    if DARWIN:
+        import ctypes
+        system = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+        ticks = (ctypes.c_uint * 4)()
+        count = ctypes.c_uint(4)
+        host = system.mach_host_self()
+        try:
+            status = system.host_statistics(host, 3, ticks, ctypes.byref(count))
+            if status:
+                raise OSError(f'host_statistics failed: {status}')
+            total = sum(ticks)
+            return total - ticks[2], total
+        finally:
+            task = ctypes.c_uint.in_dll(system, 'mach_task_self_').value
+            system.mach_port_deallocate(task, host)
     with open("/proc/stat", "rb") as handle:
         values = [int(v) for v in handle.readline().split()[1:]]
     total = sum(values[:8]) / os.sysconf("SC_CLK_TCK")
@@ -261,18 +308,22 @@ def _system_times():
 
 def sample_cpu(seconds: float = SAMPLE_SECONDS) -> dict:
     """{"percent": all the CPU, "processes": {pid: percent of one core}} over ``seconds``."""
-    pids = [pid for pid, _, _ in list_processes()]
-    before = {pid: _cpu_seconds(pid) for pid in pids}
+    if DARWIN:
+        before = {pid: cpu for pid, _, _, cpu in _darwin_processes()}
+    else:
+        pids = [pid for pid, _, _ in list_processes()]
+        before = {pid: _cpu_seconds(pid) for pid in pids}
     system_before = _system_times()
     started = time.perf_counter()
     time.sleep(seconds)
     elapsed = time.perf_counter() - started
     system_after = _system_times()
     used = {}
+    after = {pid: cpu for pid, _, _, cpu in _darwin_processes()} if DARWIN else None
     for pid, first in before.items():
         if first is None:
             continue
-        second = _cpu_seconds(pid)
+        second = after.get(pid) if after is not None else _cpu_seconds(pid)
         if second is not None and second > first:
             used[pid] = round((second - first) / elapsed * 100, 1)
     total = system_after[1] - system_before[1]
@@ -288,6 +339,13 @@ def holders(path: str) -> list[tuple[int, str]]:
             found = _restart_manager(path)
         except Exception:
             found = []
+    elif DARWIN:
+        result = processes.run(['lsof', '-Fp', '--', path], capture_output=True, text=True)
+        for line in result.stdout.splitlines():
+            if line.startswith('p') and line[1:].isdigit():
+                pid = int(line[1:])
+                identity = process_identity(pid)
+                found.append((pid, identity[1] if identity else ''))
     else:
         target = os.path.realpath(path)
         for name in os.listdir("/proc"):
