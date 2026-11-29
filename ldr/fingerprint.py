@@ -24,6 +24,7 @@ import re
 import sys
 import struct
 import tempfile
+import threading
 from typing import Any
 
 from .redact import contains_secret, is_secret_name, same_text_policy, text_policy
@@ -121,6 +122,97 @@ class _Stop(Exception):
         self.status = status
 
 
+# Native callbacks may touch the shared accounting and caches before a native
+# walk fails. Record only actual changes; do no cache or stats snapshot on the
+# successful path. Transactions are thread-local and may be nested.
+_undo_local = threading.local()
+_MISSING = object()
+
+
+def _undo_stack():
+    return getattr(_undo_local, "stack", ())
+
+
+class _JournalDict(dict):
+    def _record(self, key):
+        stack = _undo_stack()
+        if not stack:
+            return
+        if key in self:
+            found = False
+            successor = _MISSING
+            for item in self:
+                if found:
+                    successor = item
+                    break
+                if item == key:
+                    found = True
+            stack[-1].append(("dict", self, key, dict.__getitem__(self, key), successor))
+        else:
+            stack[-1].append(("dict", self, key, _MISSING, _MISSING))
+
+    def __setitem__(self, key, value):
+        self._record(key)
+        dict.__setitem__(self, key, value)
+
+    def __delitem__(self, key):
+        self._record(key)
+        dict.__delitem__(self, key)
+
+    def pop(self, key, *default):
+        if key in self:
+            value = dict.__getitem__(self, key)
+            self.__delitem__(key)
+            return value
+        if default:
+            return default[0]
+        raise KeyError(key)
+
+    def popitem(self):
+        if not self:
+            raise KeyError("popitem(): dictionary is empty")
+        key = next(reversed(self))
+        return key, self.pop(key)
+
+    def clear(self):
+        if _undo_stack():
+            for key in list(self):
+                self.__delitem__(key)
+        else:
+            dict.clear(self)
+
+    def update(self, *args, **kwargs):
+        for key, value in dict(*args, **kwargs).items():
+            self[key] = value
+
+    def setdefault(self, key, default=None):
+        if key not in self:
+            self[key] = default
+        return self[key]
+
+
+def _undo_changes(changes):
+    # Rebuild order only after a failure, never on a successful walk.
+    for change in reversed(changes):
+        if change[0] == "stat":
+            object.__setattr__(STATS, change[1], change[2])
+            continue
+        _, cache, key, old, successor = change
+        if old is _MISSING:
+            dict.pop(cache, key, None)
+        elif key in cache:
+            dict.__setitem__(cache, key, old)
+        elif successor is _MISSING or successor not in cache:
+            dict.__setitem__(cache, key, old)
+        else:
+            current = list(dict.items(cache))
+            dict.clear(cache)
+            for existing, value in current:
+                if existing == successor:
+                    dict.__setitem__(cache, key, old)
+                dict.__setitem__(cache, existing, value)
+
+
 # Remembered answers for small immutable values, in memory only. Each cache is
 # bounded and is emptied whenever the redaction inputs (environment or argv
 # secrets) change, so a remembered answer is always the answer the uncached path
@@ -128,7 +220,7 @@ class _Stop(Exception):
 CACHE = True
 CACHE_LIMIT = 65_536
 SHORT_TEXT = 256
-_value_cache: dict = {}
+_value_cache: dict = _JournalDict()
 _cache_policy = None
 
 
@@ -184,6 +276,12 @@ class _Stats:
     """Process-wide counters, read by the recorder to report cost and gaps."""
 
     __slots__ = ("nodes", "tmp_normalized", "last_visited", "walks", "walked", "walked_type")
+
+    def __setattr__(self, name, value):
+        stack = _undo_stack()
+        if stack and hasattr(self, name):
+            stack[-1].append(("stat", name, getattr(self, name)))
+        object.__setattr__(self, name, value)
 
     def __init__(self) -> None:
         self.nodes = 0
@@ -462,7 +560,7 @@ class _Walk:
 
 PARTIAL_MARK = "+"
 SKETCH_MARK = "~"  # the digest is of a sketch: equal does not prove the value unchanged
-SKETCH_TYPES: dict[str, str] = {}  # sketch token -> type label, for the gaps line (bounded)
+SKETCH_TYPES: dict[str, str] = _JournalDict()  # sketch token -> type label, for the gaps line (bounded)
 SKETCH_TYPES_LIMIT = 2000
 
 
@@ -523,7 +621,7 @@ def _sketch(value: Any) -> str:
 # another object while it is cached; the cache is small and first-in first-out.
 IDENTITY_LIMIT = 512
 IDENTITY_MIN_NODES = 16
-_identity_cache: dict[tuple[int, bool], tuple[Any, tuple[str, bool]]] = {}
+_identity_cache: dict[tuple[int, bool], tuple[Any, tuple[str, bool]]] = _JournalDict()
 
 
 def fingerprint(value: Any, budget: Budget | None = None, *, partial_ok: bool = False) -> str:
@@ -635,7 +733,7 @@ class _NativeWalkResult:
 def _fingerprint_details(
     value: Any, budget: Budget, partial_ok: bool, sketch: bool = False
 ) -> tuple[str, bool]:
-    global _cache_policy
+    global _cache_policy, _value_cache, _identity_cache, SKETCH_TYPES
     walk = None
     try:
         if _native_reader is None:
@@ -644,32 +742,41 @@ def _fingerprint_details(
             walk.encode(value, out)
             token = out.hexdigest()
         else:
-            # A failed attempt must not contribute its partial counters or cache writes.
-            stats_before = {name: getattr(STATS, name) for name in STATS.__slots__}
-            values_before = _value_cache.copy()
-            identities_before = _identity_cache.copy()
+            # Accommodate callers replacing cache objects (e.g. tests). The
+            # normal caches are journalled from creation and are not copied.
+            if not isinstance(_value_cache, _JournalDict):
+                _value_cache = _JournalDict(_value_cache)
+            if not isinstance(_identity_cache, _JournalDict):
+                _identity_cache = _JournalDict(_identity_cache)
+            if not isinstance(SKETCH_TYPES, _JournalDict):
+                SKETCH_TYPES = _JournalDict(SKETCH_TYPES)
+            stack = getattr(_undo_local, "stack", None)
+            if stack is None:
+                stack = _undo_local.stack = []
+            changes = []
+            stack.append(changes)
             policy_before = _cache_policy
-            sketches_before = SKETCH_TYPES.copy()
             try:
                 result = _native_reader.capture(value, budget, partial_ok)
                 if result["status"] == FAILED:
                     raise _NativeReportedFailure("native reader returned failed")
             except BaseException as error:
+                stack.pop()
                 kind = type(error)
                 if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
                     raise
-                for name, prior in stats_before.items():
-                    setattr(STATS, name, prior)
-                _value_cache.clear(); _value_cache.update(values_before)
-                _identity_cache.clear(); _identity_cache.update(identities_before)
+                _undo_changes(changes)
                 _cache_policy = policy_before
-                SKETCH_TYPES.clear(); SKETCH_TYPES.update(sketches_before)
                 _record_native_failure(error, value)
                 out = hashlib.blake2b(digest_size=DIGEST_BYTES)
                 walk = _Walk(budget, partial_ok)
                 walk.encode(value, out)
                 STATS.last_visited = walk.visited
                 return out.hexdigest() + (PARTIAL_MARK if walk.partial else ""), (walk.immutable and not walk.partial)
+            else:
+                stack.pop()
+                if stack:
+                    stack[-1].extend(changes)
             walk = _NativeWalkResult(result)
             STATS.tmp_normalized += result["normalized"]
             if result["status"] != "complete":

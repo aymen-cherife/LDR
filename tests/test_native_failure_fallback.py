@@ -104,3 +104,35 @@ def test_failed_attempt_restores_cache_and_policy(monkeypatch):
 def test_no_failure_has_zero_count(monkeypatch):
     monkeypatch.setattr(fp, '_native_failure_counts', {})
     assert fp.native_failures() == {'total': 0, 'entries': []}
+
+
+def test_success_path_does_not_copy_caches(monkeypatch):
+    class NoCopy(dict):
+        def copy(self): raise AssertionError('success copied a cache')
+    class Success:
+        def capture(self, value, budget, partial_ok):
+            return {'status':'complete', 'visited':1, 'partial':False, 'immutable':True,
+                    'normalized':0, 'digest':'a'*32}
+    monkeypatch.setattr(fp, '_value_cache', NoCopy({'existing':(1,True)}))
+    monkeypatch.setattr(fp, '_identity_cache', NoCopy())
+    monkeypatch.setattr(fp, '_native_reader', Success())
+    assert fp._fingerprint_details(1,fp.Budget(),True)[0] == 'a'*32
+
+
+def test_undo_restores_cache_order_and_nested_success(monkeypatch):
+    cache = fp._JournalDict({'first': 1, 'second': 2, 'third': 3})
+    monkeypatch.setattr(fp, '_value_cache', cache)
+    monkeypatch.setattr(fp, '_identity_cache', fp._JournalDict())
+    class Nested:
+        def __init__(self): self.depth = 0
+        def capture(self, value, budget, partial_ok):
+            if not self.depth:
+                self.depth += 1
+                cache.pop('second')
+                assert fp._fingerprint_details('inner', budget, partial_ok)[0] == 'b'*32
+                raise ValueError('outer failure')
+            cache['new'] = 4
+            return {'status':'complete','visited':1,'partial':False,'immutable':True,'normalized':0,'digest':'b'*32}
+    monkeypatch.setattr(fp, '_native_reader', Nested())
+    fp._fingerprint_details('outer',fp.Budget(),True)
+    assert list(cache.items()) == [('first',1),('second',2),('third',3)]
