@@ -97,3 +97,66 @@ def test_stored_rich_and_toolz_no_repeat_corpus_matches_9ed999d():
     for row in corpus:
         value = _stored_value(row["value"])
         assert _state_value(value).encode() == row["text"].encode(), row["source"]
+
+
+def test_shared_set_elements_have_deterministic_paths_across_processes():
+    import os
+    import sys
+    from ldr import processes
+
+    script = '''
+from ldr.node import _state_value
+class Item:
+    def __init__(self, name, shared):
+        self.name = name
+        self.shared = shared
+    def __hash__(self):
+        return hash(self.name)
+shared = ["shared"]
+items = {Item(name, shared) for name in ("alpha", "bravo", "charlie", "delta")}
+print(_state_value([items, shared]))
+print(_state_value([frozenset(items), shared]))
+'''
+    outputs = []
+    for seed in ('0', '1', 'random'):
+        for _ in range(2):
+            outputs.append(processes.check_output([sys.executable, '-c', script],
+                env=dict(os.environ, PYTHONHASHSEED=seed), text=True))
+    assert len(set(outputs)) == 1
+
+
+def test_equal_digest_asymmetric_sharing_is_labelled():
+    class Item:
+        def __init__(self):
+            self.child = [1]
+    a, b = Item(), Item()
+    text = _state_value([{a, b}, a.child])
+    assert '<order of 2 equal elements follows object ids>' in text
+    assert text.count('<order of 2 equal elements follows object ids>') >= 2
+
+
+def test_nested_sets_and_cycle_through_set():
+    class Item:
+        pass
+    shared = [1]
+    a, b = Item(), Item()
+    a.name, b.name = 'a', 'b'
+    a.child = b.child = shared
+    outer = {frozenset((a, b))}
+    a.parent = outer
+    text = _state_value(outer)
+    assert '<cycle>' in text
+    assert '<same object as ' in text
+
+
+def test_neighbour_set_diamond_depth_twenty_is_linear():
+    class Vertex:
+        def __init__(self, name, neighbours):
+            self.name = name
+            self.neighbours = neighbours
+    layer = {Vertex('leaf', frozenset())}
+    for index in range(20):
+        layer = {Vertex(f'{index}a', layer), Vertex(f'{index}b', layer)}
+    text = _state_value(layer)
+    assert text.count('Vertex(') == 41
+    assert text.count('<same object as ') >= 20

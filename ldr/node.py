@@ -218,7 +218,7 @@ def capture(value: Any, name: str | None = None) -> str:
 def _state_value(value):
     """Render focused state with an explicit stack and a shared text buffer."""
     pieces = []
-    active = _StateObjects()
+    active = _StateObjects(value)
     stack = [iter(((value, pieces, "$"),))]
     while stack:
         child = next(stack[-1], None)
@@ -230,9 +230,54 @@ def _state_value(value):
 
 
 class _StateObjects(set):
-    def __init__(self):
+    def __init__(self, root):
         super().__init__()
         self.first = {}
+        self.fields = {}
+        self.reaches_shared = set()
+        incoming = collections.Counter()
+        reverse = collections.defaultdict(set)
+        self.objects = {}
+        stack = [(None, root)]
+        while stack:
+            parent, value = stack.pop()
+            kind = type(value)
+            if kind in (str, bytes, bytearray, int, types.MethodType) or kind in _PLAIN_REPR:
+                continue
+            marker = id(value)
+            container = kind in (dict, list, tuple, set, frozenset, collections.deque, array.array)
+            if marker in self.objects:
+                incoming[marker] += 1
+                if parent is not None:
+                    reverse[marker].add(parent)
+                continue
+            reading = None if container else read(value)
+            fields = () if reading is None else tuple(reading.fields)
+            if not (bool(value) if container else fields):
+                continue
+            self.objects[marker] = value
+            self.fields[marker] = reading, fields
+            incoming[marker] += 1
+            if parent is not None:
+                reverse[marker].add(parent)
+            if kind is dict:
+                children = []
+                for key, item in value.items():
+                    children.append(key)
+                    if not is_secret_name(key):
+                        children.append(item)
+            elif container:
+                children = value
+            else:
+                children = (item for name, item in fields if name is None or not is_secret_name(name))
+            stack.extend((marker, child) for child in children)
+        pending = [marker for marker, count in incoming.items() if count >= 2]
+        while pending:
+            marker = pending.pop()
+            if marker not in self.reaches_shared:
+                self.reaches_shared.add(marker)
+                pending.extend(reverse[marker])
+
 
 
 def _state_parts(value, pieces, path, active):
@@ -265,7 +310,7 @@ def _state_parts(value, pieces, path, active):
         pieces.append("<same object as " + known[1] + ">")
         return
     container = kind in (dict, list, tuple, set, frozenset, collections.deque, array.array)
-    reading = None if container else read(value)
+    reading = None if container else (active.fields[marker][0] if marker in active.fields else read(value))
     has_children = bool(value) if container else reading is not None and bool(reading.fields)
     if has_children:
         # Own the object until this rendering finishes, preventing ID reuse.
@@ -285,16 +330,34 @@ def _state_parts(value, pieces, path, active):
                     yield item, pieces, path + f".values[{index}]"
             pieces.append("}")
         elif kind is set or kind is frozenset:
+            ordered = list(value)
+            marked = {}
+            digest_order = any(id(item) in active.reaches_shared for item in ordered)
+            if digest_order:
+                from .fingerprint import fingerprint_details, STATUSES
+                def key(item):
+                    token, _ = fingerprint_details(item, partial_ok=True)
+                    return (token if token in STATUSES else "complete", "" if token in STATUSES else token)
+                keyed = sorted(((key(item), item) for item in ordered), key=lambda pair: pair[0])
+                ordered = [item for _, item in keyed]
+                for _, group in itertools.groupby(keyed, key=lambda pair: pair[0]):
+                    group = list(group)
+                    if len(group) > 1 and any(id(item) in active.reaches_shared for _, item in group):
+                        label = f"<order of {len(group)} equal elements follows object ids>"
+                        for _, item in group:
+                            marked[id(item)] = label
             parts = []
-            for index, item in enumerate(value):
+            for index, item in enumerate(ordered):
                 part = []
-                yield item, part, path + f"[{index}]"
+                mark = marked.get(id(item), "")
+                yield item, part, path + f"[{index}]" + mark
                 parts.append("".join(part))
-            items = ", ".join(sorted(parts))
+            items = ", ".join(parts if digest_order else sorted(parts))
+            labels = "".join(dict.fromkeys(marked.values()))
             if kind is set:
-                pieces.append("{" + items + "}" if parts else "set()")
+                pieces.append(("{" + items + "}" if parts else "set()") + labels)
             else:
-                pieces.append("frozenset({" + items + "})" if parts else "frozenset()")
+                pieces.append(("frozenset({" + items + "})" if parts else "frozenset()") + labels)
         elif kind is tuple or kind is list or kind is collections.deque or kind is array.array:
             if kind is list:
                 prefix, suffix = "[", "]"
@@ -315,7 +378,7 @@ def _state_parts(value, pieces, path, active):
                 pieces.append(f"<{type_label(kind)}>")
                 return
             pieces.append(reading.label + "(")
-            for index, (name, item) in enumerate(reading.fields):
+            for index, (name, item) in enumerate(active.fields[marker][1] if marker in active.fields else reading.fields):
                 if index:
                     pieces.append(", ")
                 if name is not None:

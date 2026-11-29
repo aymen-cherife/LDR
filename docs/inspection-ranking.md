@@ -101,3 +101,15 @@ behavioral diffs, and JSON reports preserve the back-reference text verbatim;
 they do not expand references or evaluate their paths. Existing state without
 repeated child-bearing objects retains its previous bytes. No signature encoding,
 transport, database schema, or storage representation changes.
+
+
+Set state first makes an explicit-stack graph pre-pass, holding strong references,
+counting incoming edges by identity and propagating shared-object reachability
+backwards. Sets whose elements reach no shared object retain sorted element text.
+Otherwise elements use (status, v2 digest) order from fingerprint_details with
+its standard comparison ceiling and active reader, including partial digests.
+Each element is rendered once. Nested sets use the same rule. Equal keys that
+reach shared state keep iteration order and carry
+`<order of N equal elements follows object ids>`; paths entering such a group
+carry that mark too. Equal-key trees need no label. Cycles remain `<cycle>`.
+Redaction and the signature encoding are unchanged.
