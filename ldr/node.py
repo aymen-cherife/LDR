@@ -337,23 +337,30 @@ def _state_parts(value, pieces, path, active):
                 from .fingerprint import fingerprint_details, STATUSES
                 def key(item):
                     token, _ = fingerprint_details(item, partial_ok=True)
-                    return (token if token in STATUSES else "complete", "" if token in STATUSES else token)
+                    return (token if token in STATUSES else ("partial" if token.endswith("+") else "complete"), "" if token in STATUSES else token.removesuffix("+"))
                 keyed = sorted(((key(item), item) for item in ordered), key=lambda pair: pair[0])
                 ordered = [item for _, item in keyed]
+                offset = 0
                 for _, group in itertools.groupby(keyed, key=lambda pair: pair[0]):
                     group = list(group)
                     if len(group) > 1 and any(id(item) in active.reaches_shared for _, item in group):
-                        label = f"<order of {len(group)} equal elements follows object ids>"
+                        label = f"<id-order group {offset}..{offset + len(group) - 1}>"
                         for _, item in group:
                             marked[id(item)] = label
+                    offset += len(group)
             parts = []
             for index, item in enumerate(ordered):
                 part = []
                 mark = marked.get(id(item), "")
-                yield item, part, path + f"[{index}]" + mark
-                parts.append("".join(part))
+                yield item, part, path + f"[{index}]" + mark.replace("<id-order group ", "<id-order positions ")
+                text = "".join(part)
+                if mark and (index == 0 or marked.get(id(ordered[index - 1])) != mark):
+                    text = mark + text
+                if mark and (index + 1 == len(ordered) or marked.get(id(ordered[index + 1])) != mark):
+                    text += "</id-order group>"
+                parts.append(text)
             items = ", ".join(parts if digest_order else sorted(parts))
-            labels = "".join(dict.fromkeys(marked.values()))
+            labels = ""
             if kind is set:
                 pieces.append(("{" + items + "}" if parts else "set()") + labels)
             else:

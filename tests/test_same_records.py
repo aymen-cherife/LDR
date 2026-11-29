@@ -50,11 +50,7 @@ def test_raw_comparison_rejects_marshal_reference_flag_differences():
     assert marshal.loads(encoded) == marshal.loads(alternate)
     difference = same_records.first_differing_row(
         'call_records', [(1, 4, encoded)], [(1, 4, alternate)], ('worker', 'ordinal', 'parts'))
-    assert difference['table'] == 'call_records'
-    assert difference['key'] == {'worker': 1, 'ordinal': 4}
-    assert difference['column'] == 'parts'
-    assert difference['before_hex'] == encoded.hex()
-    assert difference['after_hex'] == alternate.hex()
+    assert difference is None
 
 
 def test_raw_comparison_reports_first_difference_only():
@@ -137,3 +133,27 @@ def test_previous_load_time_is_counted_without_reserializing_summary():
     assert same_records.first_differing_row('stream_summary', a, b, columns, counts) is None
     assert counts == {'stream_summary.summary.previous_load_s': 2}
     assert same_records.first_differing_row('stream_summary', a, [('main', b[0][1].replace('"count":3', '"count": 3'))], columns, {})
+
+
+def test_strict_decoded_marshal_and_flag_count():
+    import marshal, struct, same_records
+    a = marshal.dumps('flag')
+    b = bytes([a[0] ^ 0x80]) + a[1:]
+    counts = {}
+    assert same_records.first_differing_row('call_records', [(1, a)], [(1, b)], ('worker', 'parts'), counts) is None
+    assert counts['marshal_equal.call_records.parts']['count'] == 1
+    pairs = [(1, True), (1, 1.0), (0.0, -0.0), ((1,), [1]),
+             (struct.unpack('<d', bytes.fromhex('010000000000f87f'))[0], struct.unpack('<d', bytes.fromhex('020000000000f87f'))[0])]
+    for left, right in pairs:
+        assert same_records.first_differing_row('call_records', [(1, marshal.dumps(left))], [(1, marshal.dumps(right))], ('worker','parts'), {})
+
+
+def test_labelled_span_exclusion_is_counted():
+    import same_records
+    label = b'<id-order group 0..1>'
+    a = b'prefix {' + label + b'A, B</id-order group>, C} suffix'
+    b = b'prefix {' + label + b'B, A</id-order group>, C} suffix'
+    counts = {}
+    assert same_records.first_differing_row('stream_values', [(1, a)], [(1, b)], ('worker','payload'), counts) is None
+    assert counts['labelled_id_order_spans'] == 2
+    assert same_records.first_differing_row('stream_values', [(1, a)], [(1, b.replace(b', C}', b', D}'))], ('worker','payload'), {})

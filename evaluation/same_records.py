@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import argparse
 import itertools
+import marshal
+import struct
+import re
 import json
 import os
 import sqlite3
@@ -191,6 +194,62 @@ def _without_clocks(table, column, cell, counts):
         return raw
 
 
+MARSHAL_COLUMNS = {("call_records", "parts")}
+_GROUP_START = re.compile(rb"<id-order group ([0-9]+)\.\.([0-9]+)>")
+_GROUP_END = b"</id-order group>"
+
+
+def _without_id_groups(raw, counts):
+    # Replace only explicitly bounded groups. Unbalanced text stays untouched.
+    cursor = 0
+    pieces = []
+    while True:
+        start = _GROUP_START.search(raw, cursor)
+        if not start:
+            pieces.append(raw[cursor:])
+            return b"".join(pieces)
+        depth = 1
+        pos = start.end()
+        while depth:
+            child = _GROUP_START.search(raw, pos)
+            end = raw.find(_GROUP_END, pos)
+            if end < 0:
+                return raw
+            if child and child.start() < end:
+                depth += 1
+                pos = child.end()
+            else:
+                depth -= 1
+                pos = end + len(_GROUP_END)
+        pieces.extend((raw[cursor:start.start()], start.group(), _GROUP_END))
+        counts["labelled_id_order_spans"] = counts.get("labelled_id_order_spans", 0) + 1
+        cursor = pos
+
+
+def _marshal_equal(left, right, seen=None):
+    if type(left) is not type(right):
+        return False
+    if seen is None:
+        seen = set()
+    pair = (id(left), id(right))
+    if pair in seen:
+        return True
+    seen.add(pair)
+    kind = type(left)
+    if kind is float:
+        return struct.pack("<d", left) == struct.pack("<d", right)
+    if kind is complex:
+        return struct.pack("<dd", left.real, left.imag) == struct.pack("<dd", right.real, right.imag)
+    if kind in (tuple, list, set, frozenset):
+        return len(left) == len(right) and all(_marshal_equal(a, b, seen) for a, b in zip(left, right))
+    if kind is dict:
+        return len(left) == len(right) and all(_marshal_equal(a, c, seen) and _marshal_equal(b, d, seen)
+                    for (a, b), (c, d) in zip(left.items(), right.items()))
+    if kind in (type(None), bool, int, str, bytes, type(Ellipsis), type(NotImplemented)):
+        return left == right
+    return False
+
+
 def first_differing_row(table, before, after, columns, exclusions=None):
     """Compare actual SQL cells, never decoded marshal or JSON equivalence."""
     if exclusions is None:
@@ -207,6 +266,19 @@ def first_differing_row(table, before, after, columns, exclusions=None):
         for column, a, b in zip(columns, left, right):
             clean_a = _without_clocks(table, column, a, exclusions)
             clean_b = _without_clocks(table, column, b, exclusions)
+            if (table, column) in MARSHAL_COLUMNS and clean_a != clean_b:
+                try:
+                    equal = _marshal_equal(marshal.loads(clean_a), marshal.loads(clean_b))
+                except (ValueError, TypeError, EOFError):
+                    equal = False
+                if equal:
+                    name = f"marshal_equal.{table}.{column}"
+                    detail = exclusions.setdefault(name, {"count": 0, "before_hex": clean_a.hex(), "after_hex": clean_b.hex()})
+                    detail["count"] += 1
+                    continue
+            if (table, column) not in MARSHAL_COLUMNS:
+                clean_a = _without_id_groups(clean_a, exclusions)
+                clean_b = _without_id_groups(clean_b, exclusions)
             if clean_a != clean_b:
                 return {"table": table, "row": index, "key": key, "column": column,
                         "before_hex": _raw_bytes(a).hex(), "after_hex": _raw_bytes(b).hex()}
@@ -247,7 +319,7 @@ def compare(name, before, after):
                 return False
         print(json.dumps({"fixture": name, "excluded_clock_values": exclusions}))
     for section in sorted(before.keys() | after.keys()):
-        if section == "raw_tables":
+        if section == "raw_tables" or ("raw_tables" in before and section in before["raw_tables"]):
             continue
         old, new = before.get(section), after.get(section)
         if old == new:

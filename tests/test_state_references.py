@@ -131,8 +131,8 @@ def test_equal_digest_asymmetric_sharing_is_labelled():
             self.child = [1]
     a, b = Item(), Item()
     text = _state_value([{a, b}, a.child])
-    assert '<order of 2 equal elements follows object ids>' in text
-    assert text.count('<order of 2 equal elements follows object ids>') >= 2
+    assert '<id-order group 0..1>' in text
+    assert '<id-order positions 0..1>' in text
 
 
 def test_nested_sets_and_cycle_through_set():
@@ -160,3 +160,26 @@ def test_neighbour_set_diamond_depth_twenty_is_linear():
     text = _state_value(layer)
     assert text.count('Vertex(') == 41
     assert text.count('<same object as ') >= 20
+
+
+def test_partial_and_complete_digest_order_by_status_then_digest(monkeypatch):
+    from ldr import fingerprint
+    class Item:
+        def __init__(self, name, shared):
+            self.name, self.shared = name, shared
+    shared = [1]
+    partial, complete = Item('partial', shared), Item('complete', shared)
+    monkeypatch.setattr(fingerprint, 'fingerprint_details', lambda obj, **kw: (('a+' if obj is partial else 'b'), False))
+    text = _state_value({partial, complete})
+    assert text.index("name='complete'") < text.index("name='partial'")
+
+
+def test_equal_partial_digests_with_shared_state_are_labelled(monkeypatch):
+    from ldr import fingerprint
+    class Item:
+        def __init__(self, shared):
+            self.shared = shared
+    shared = [1]
+    a, b = Item(shared), Item(shared)
+    monkeypatch.setattr(fingerprint, 'fingerprint_details', lambda obj, **kw: ('abcd+', False))
+    assert '<id-order group 0..1>' in _state_value({a, b})
