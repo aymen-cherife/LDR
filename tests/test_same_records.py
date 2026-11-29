@@ -124,4 +124,16 @@ def test_compare_prints_each_clock_exclusion(capsys):
     output = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     counts = next(item['excluded_clock_values'] for item in output if 'excluded_clock_values' in item)
     assert set(counts) == {'.'.join(field) for field in same_records.CLOCK_FIELDS}
-    assert set(counts.values()) == {2}
+    assert {value for key, value in counts.items() if key.startswith('stream_calls.')} == {2}
+    assert counts['stream_summary.summary.previous_load_s'] == 0
+
+
+def test_previous_load_time_is_counted_without_reserializing_summary():
+    import same_records
+    counts = {}
+    columns = ('worker', 'summary')
+    a = [('main', '{"previous_load_s": 1.25, "count":3}')]
+    b = [('main', '{"previous_load_s": 4.75, "count":3}')]
+    assert same_records.first_differing_row('stream_summary', a, b, columns, counts) is None
+    assert counts == {'stream_summary.summary.previous_load_s': 2}
+    assert same_records.first_differing_row('stream_summary', a, [('main', b[0][1].replace('"count":3', '"count": 3'))], columns, {})

@@ -125,6 +125,7 @@ def _raw_bytes(value):
 # Only clock values at these exact payload paths are excluded. All surrounding
 # JSON bytes, including whitespace and key order, remain part of the comparison.
 CLOCK_FIELDS = {
+    ("stream_summary", "summary", "previous_load_s"),
     ("stream_calls", "payload", "elapsed_ms"),
     ("stream_calls", "payload", "timing", "elapsed_ms"),
     ("stream_calls", "payload", "timing", "children_ms"),
@@ -134,7 +135,7 @@ CLOCK_FIELDS = {
 
 
 def _without_clocks(table, column, cell, counts):
-    if (table, column) != ("stream_calls", "payload"):
+    if (table, column) not in {(field[0], field[1]) for field in CLOCK_FIELDS}:
         return _raw_bytes(cell)
     raw = _raw_bytes(cell)
     try:
@@ -195,7 +196,7 @@ def first_differing_row(table, before, after, columns, exclusions=None):
     if exclusions is None:
         exclusions = {}
     for index, (left, right) in enumerate(itertools.zip_longest(before, after)):
-        if left == right and table != "stream_calls":
+        if left == right and table not in {field[0] for field in CLOCK_FIELDS}:
             continue
         present = left if left is not None else right
         key = dict(zip(columns[:2], present[:2]))
