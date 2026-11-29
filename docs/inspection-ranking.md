@@ -115,3 +115,12 @@ reach shared state keep iteration order and carry
 group, using zero-based element positions; paths entering such a group
 carry that mark too. Equal-key trees need no label. Cycles remain `<cycle>`.
 Redaction and the signature encoding are unchanged.
+
+
+State namespace leaves: classes (including custom metaclasses) use module and
+qualname; functions and methods use their callable module and qualname; modules
+use their name. Their dictionaries, globals, closures and namespaces are not
+expanded. Instances defined by `ldr` or `ldr.*` render as
+`<ldr internal QUALNAME>` and are never expanded. These rules apply both to
+the graph pre-pass and rendering. Other data, redaction and reference rules
+remain unchanged.

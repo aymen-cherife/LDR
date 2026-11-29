@@ -183,3 +183,21 @@ def test_equal_partial_digests_with_shared_state_are_labelled(monkeypatch):
     a, b = Item(shared), Item(shared)
     monkeypatch.setattr(fingerprint, 'fingerprint_details', lambda obj, **kw: ('abcd+', False))
     assert '<id-order group 0..1>' in _state_value({a, b})
+
+
+def test_code_namespaces_and_ldr_instances_are_named_leaves():
+    import types
+    from ldr.node import Node
+    class Meta(type):
+        pass
+    class Example(metaclass=Meta):
+        def method(self):
+            pass
+    module = types.ModuleType('fixture.module')
+    module.secret_namespace = {'never-expand': [1]}
+    text = _state_value([Example, Example.method, module, Example().method, Node('private')])
+    assert '<module fixture.module>' in text
+    assert '<ldr internal Node>' in text
+    assert 'never-expand' not in text
+    assert '0x' not in text
+    assert text.count('Example') >= 3

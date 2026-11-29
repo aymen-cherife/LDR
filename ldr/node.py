@@ -229,6 +229,29 @@ def _state_value(value):
     return "".join(pieces)
 
 
+def _state_leaf(value):
+    kind = type(value)
+    if isinstance(value, type):
+        module = type.__getattribute__(value, "__module__")
+        qualname = type.__getattribute__(value, "__qualname__")
+        return f"<class {module}.{qualname}>"
+    if kind is types.ModuleType:
+        return f"<module {object.__getattribute__(value, '__name__')}>"
+    if kind is types.MethodType:
+        value = value.__func__
+        kind = type(value)
+    if kind in (types.FunctionType, types.BuiltinFunctionType, types.MethodDescriptorType, types.WrapperDescriptorType):
+        module = getattr(value, "__module__", None)
+        if module is None:
+            owner = getattr(value, "__objclass__", None)
+            module = owner.__module__ if owner is not None else None
+        return f"<callable {module}.{value.__qualname__}>"
+    module = type.__getattribute__(kind, "__module__")
+    if module == "ldr" or module.startswith("ldr."):
+        return f"<ldr internal {type.__getattribute__(kind, '__qualname__')}>"
+    return None
+
+
 class _StateObjects(set):
     def __init__(self, root):
         super().__init__()
@@ -242,6 +265,8 @@ class _StateObjects(set):
         while stack:
             parent, value = stack.pop()
             kind = type(value)
+            if _state_leaf(value) is not None:
+                continue
             if kind in (str, bytes, bytearray, int, types.MethodType) or kind in _PLAIN_REPR:
                 continue
             marker = id(value)
@@ -281,6 +306,10 @@ class _StateObjects(set):
 
 
 def _state_parts(value, pieces, path, active):
+    leaf = _state_leaf(value)
+    if leaf is not None:
+        pieces.append(leaf)
+        return
     kind = type(value)
     if kind is str:
         pieces.append(repr(redact(value)[0]))
