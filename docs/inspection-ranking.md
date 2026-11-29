@@ -77,3 +77,27 @@ The next principled ranking upgrade is paired passing/failing evidence. Once
 LDR can align multiple comparable runs, it can add path/value contrasts and
 statistical signals without disguising a single execution heuristic as fault
 localization science.
+
+
+## Stored state text and shared objects
+
+Focused local state and mutable-argument before/after evidence use the same
+complete, side-effect-free structural text renderer. Within one rendered value,
+a container or object with children is expanded at its first occurrence. A later
+occurrence is written as `<same object as PATH>`; it refers to the full expansion,
+not to a shortened preview. Leaves and empty containers retain their old text.
+An ancestor cycle still renders as `<cycle>`, exactly as before.
+
+Paths start at `$`. Sequence and set positions append `[index]`; dictionary
+keys append `.keys[index]` and values append `.values[index]`, using insertion
+order. Named object fields append `.field`; positional fields append `[index]`.
+Each rendering starts a new reference scope. Objects are retained until that
+rendering finishes so an address cannot be reused for an unrelated object.
+Named-secret and value redaction remain unchanged; redacted values are never
+expanded to produce a reference.
+
+Stored state remains text, not executable Python. Inspection, tree rendering,
+behavioral diffs, and JSON reports preserve the back-reference text verbatim;
+they do not expand references or evaluate their paths. Existing state without
+repeated child-bearing objects retains its previous bytes. No signature encoding,
+transport, database schema, or storage representation changes.

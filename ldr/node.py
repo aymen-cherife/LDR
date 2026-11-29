@@ -218,8 +218,8 @@ def capture(value: Any, name: str | None = None) -> str:
 def _state_value(value):
     """Render focused state with an explicit stack and a shared text buffer."""
     pieces = []
-    active = set()
-    stack = [iter(((value, pieces),))]
+    active = _StateObjects()
+    stack = [iter(((value, pieces, "$"),))]
     while stack:
         child = next(stack[-1], None)
         if child is None:
@@ -229,7 +229,13 @@ def _state_value(value):
     return "".join(pieces)
 
 
-def _state_parts(value, pieces, active):
+class _StateObjects(set):
+    def __init__(self):
+        super().__init__()
+        self.first = {}
+
+
+def _state_parts(value, pieces, path, active):
     kind = type(value)
     if kind is str:
         pieces.append(repr(redact(value)[0]))
@@ -254,6 +260,16 @@ def _state_parts(value, pieces, active):
     if marker in active:
         pieces.append("<cycle>")
         return
+    known = active.first.get(marker)
+    if known is not None:
+        pieces.append("<same object as " + known[1] + ">")
+        return
+    container = kind in (dict, list, tuple, set, frozenset, collections.deque, array.array)
+    reading = None if container else read(value)
+    has_children = bool(value) if container else reading is not None and bool(reading.fields)
+    if has_children:
+        # Own the object until this rendering finishes, preventing ID reuse.
+        active.first[marker] = (value, path)
     active.add(marker)
     try:
         if kind is dict:
@@ -261,18 +277,18 @@ def _state_parts(value, pieces, active):
             for index, (key, item) in enumerate(value.items()):
                 if index:
                     pieces.append(", ")
-                yield key, pieces
+                yield key, pieces, path + f".keys[{index}]"
                 pieces.append(": ")
                 if is_secret_name(key):
                     pieces.append(repr(by_name_placeholder(item)))
                 else:
-                    yield item, pieces
+                    yield item, pieces, path + f".values[{index}]"
             pieces.append("}")
         elif kind is set or kind is frozenset:
             parts = []
-            for item in value:
+            for index, item in enumerate(value):
                 part = []
-                yield item, part
+                yield item, part, path + f"[{index}]"
                 parts.append("".join(part))
             items = ", ".join(sorted(parts))
             if kind is set:
@@ -292,10 +308,9 @@ def _state_parts(value, pieces, active):
             for index, item in enumerate(value):
                 if index:
                     pieces.append(", ")
-                yield item, pieces
+                yield item, pieces, path + f"[{index}]"
             pieces.append(suffix)
         else:
-            reading = read(value)
             if reading is None:
                 pieces.append(f"<{type_label(kind)}>")
                 return
@@ -308,7 +323,7 @@ def _state_parts(value, pieces, active):
                 if name is not None and is_secret_name(name):
                     pieces.append(by_name_placeholder(item))
                 else:
-                    yield item, pieces
+                    yield item, pieces, path + ("." + name if name is not None else f"[{index}]")
             pieces.append(")")
     finally:
         active.remove(marker)
