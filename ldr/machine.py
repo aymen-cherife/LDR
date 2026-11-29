@@ -286,19 +286,19 @@ def _system_times():
         total = _seconds(kernel) + _seconds(user)  # the kernel time includes the idle time
         return total - _seconds(idle), total
     if DARWIN:
-        import ctypes
-        system = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
-        ticks = (ctypes.c_uint * 4)()
-        count = ctypes.c_uint(4)
+        import ctypes as mac_ctypes
+        system = mac_ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+        ticks = (mac_ctypes.c_uint * 4)()
+        count = mac_ctypes.c_uint(4)
         host = system.mach_host_self()
         try:
-            status = system.host_statistics(host, 3, ticks, ctypes.byref(count))
+            status = system.host_statistics(host, 3, ticks, mac_ctypes.byref(count))
             if status:
                 raise OSError(f'host_statistics failed: {status}')
             total = sum(ticks)
             return total - ticks[2], total
         finally:
-            task = ctypes.c_uint.in_dll(system, 'mach_task_self_').value
+            task = mac_ctypes.c_uint.in_dll(system, 'mach_task_self_').value
             system.mach_port_deallocate(task, host)
     with open("/proc/stat", "rb") as handle:
         values = [int(v) for v in handle.readline().split()[1:]]
