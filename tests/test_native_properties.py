@@ -215,3 +215,22 @@ def test_bulk_fallback_keeps_the_container_alive_and_rereads_lengths(monkeypatch
     assert actual['bytes']==wire.data
     assert actual['visited']==walk.visited==41
     assert actual['status']=='complete'
+
+
+def test_tuple_subclass_fixed_state_with_getattr_is_native():
+    engine = reader()
+    class Token(tuple):
+        def __new__(cls, names): return tuple.__new__(cls, names)
+        def __getattr__(self, name): raise AssertionError('attribute hook must not run')
+    value = Token(('Name',))
+    value.parent = Token(())
+    value.parent.child = value
+    value.children = {value.parent}
+    result = parity(engine, value)
+    assert result['delegated'] == 0
+
+
+def test_pygments_token_type_native_parity():
+    from pygments.token import Token
+    result = parity(reader(), Token.Name.Function)
+    assert result['delegated_by_type'].get('pygments.token._TokenType', 0) == 0

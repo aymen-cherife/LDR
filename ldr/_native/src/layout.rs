@@ -122,11 +122,20 @@ pub unsafe fn get<P: FnMut()>(
     protect();
     let meta_object = kind == enum_meta;
     let meta = ffi::Py_TYPE(kind.cast());
+    // A tuple subclass may install __getattr__ while retaining the base
+    // __getattribute__. The oracle reads tuple payload and the real dict
+    // descriptor directly; neither lookup calls that hook.
+    let tuple_type = std::ptr::addr_of_mut!(ffi::PyTuple_Type);
+    let attribute_name = ffi::PyUnicode_InternFromString(c"__getattribute__".as_ptr());
+    if attribute_name.is_null() { return Err(PyErr::fetch(py)); }
+    let fixed_tuple = ffi::PyType_IsSubtype(kind, tuple_type) != 0
+        && _PyType_Lookup(kind, attribute_name) == _PyType_Lookup(tuple_type, attribute_name);
+    ffi::Py_DECREF(attribute_name);
     if (*kind).tp_flags & 512 == 0
         || (!meta_object
             && ((meta != std::ptr::addr_of_mut!(ffi::PyType_Type) && meta != enum_meta)
                 || (*kind).tp_getattro.map(|f| f as usize)
-                    != Some(ffi::PyObject_GenericGetAttr as *const () as usize)))
+                    != Some(ffi::PyObject_GenericGetAttr as *const () as usize) && !fixed_tuple))
     {
         return Ok(None);
     }
