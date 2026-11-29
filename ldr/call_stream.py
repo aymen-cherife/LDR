@@ -10,7 +10,7 @@ from threading import RLock
 
 from .boundary import BoundaryStream
 from .deep import Timeline
-from .fingerprint import PARTIAL_MARK, REDACTED, SKETCH_MARK, SKETCH_TYPES, STATS, is_digest
+from .fingerprint import PARTIAL_MARK, REDACTED, SKETCH_MARK, SKETCH_TYPES, STATS, is_digest, native_failures
 from . import previous as previous_runs
 from .node import capture
 from .sqlite_store import recording_failure
@@ -421,6 +421,7 @@ class CallStream:
                 "write_failed": self.write_failed,
                 "calls": dict(sorted(self.counts.items(), key=lambda item: (-item[1], item[0]))[:50]),
                 "fingerprint": {
+                    "native_failures": native_failures(),
                     "tmp_normalized": STATS.tmp_normalized,
                     "receivers_shared": self.receivers_shared,
                     "cost": dict(self.cost),

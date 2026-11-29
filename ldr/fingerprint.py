@@ -21,6 +21,7 @@ import types
 from dataclasses import dataclass
 import os
 import re
+import sys
 import struct
 import tempfile
 from typing import Any
@@ -584,6 +585,41 @@ def fingerprint_details(
     return _fingerprint_details(value, budget, partial_ok, sketch=sketch)
 
 
+# Failure details are copied into the existing worker summary at stream finish.
+_native_failure_counts = {}
+
+
+def native_failures():
+    entries = []
+    for (exception, message, function, role, value_type), count in _native_failure_counts.items():
+        entries.append({"exception": exception, "message": message, "function": function,
+                        "role": role, "value_type": value_type, "count": count})
+    return {"total": sum(entry["count"] for entry in entries), "entries": entries}
+
+
+def _record_native_failure(error, value):
+    function, role = "unknown", "unknown"
+    frame = sys._getframe(1)
+    while frame is not None:
+        local = frame.f_locals
+        target = local.get("frame")
+        if frame.f_code.co_filename.endswith("/ldr/tracer.py") and hasattr(target, "f_code"):
+            function = target.f_code.co_qualname
+            name = local.get("name")
+            role = "return" if "return_value" in local else "receiver" if name in ("self", "cls") else "argument"
+            break
+        frame = frame.f_back
+    kind = type(error)
+    value_kind = type(value)
+    key = (kind.__module__ + "." + kind.__qualname__, str(error), function, role,
+           value_kind.__module__ + "." + value_kind.__qualname__)
+    _native_failure_counts[key] = _native_failure_counts.get(key, 0) + 1
+
+
+class _NativeReportedFailure(Exception):
+    pass
+
+
 # Python keeps the top-level caches, sketch, status mapping and size rows.
 _native_reader = None
 
@@ -599,6 +635,7 @@ class _NativeWalkResult:
 def _fingerprint_details(
     value: Any, budget: Budget, partial_ok: bool, sketch: bool = False
 ) -> tuple[str, bool]:
+    global _cache_policy
     walk = None
     try:
         if _native_reader is None:
@@ -607,7 +644,32 @@ def _fingerprint_details(
             walk.encode(value, out)
             token = out.hexdigest()
         else:
-            result = _native_reader.capture(value, budget, partial_ok)
+            # A failed attempt must not contribute its partial counters or cache writes.
+            stats_before = {name: getattr(STATS, name) for name in STATS.__slots__}
+            values_before = _value_cache.copy()
+            identities_before = _identity_cache.copy()
+            policy_before = _cache_policy
+            sketches_before = SKETCH_TYPES.copy()
+            try:
+                result = _native_reader.capture(value, budget, partial_ok)
+                if result["status"] == FAILED:
+                    raise _NativeReportedFailure("native reader returned failed")
+            except BaseException as error:
+                kind = type(error)
+                if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
+                    raise
+                for name, prior in stats_before.items():
+                    setattr(STATS, name, prior)
+                _value_cache.clear(); _value_cache.update(values_before)
+                _identity_cache.clear(); _identity_cache.update(identities_before)
+                _cache_policy = policy_before
+                SKETCH_TYPES.clear(); SKETCH_TYPES.update(sketches_before)
+                _record_native_failure(error, value)
+                out = hashlib.blake2b(digest_size=DIGEST_BYTES)
+                walk = _Walk(budget, partial_ok)
+                walk.encode(value, out)
+                STATS.last_visited = walk.visited
+                return out.hexdigest() + (PARTIAL_MARK if walk.partial else ""), (walk.immutable and not walk.partial)
             walk = _NativeWalkResult(result)
             STATS.tmp_normalized += result["normalized"]
             if result["status"] != "complete":

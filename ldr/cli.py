@@ -1419,6 +1419,21 @@ def main(argv=None) -> int:
             status["call_stream"]["first_calls"] = store.first_calls
             status["call_stream"]["last_calls"] = store.last_calls
             status["fingerprint"] = _fingerprint_status(stream_summaries)
+            failures = {}
+            for summary in stream_summaries:
+                for entry in (summary.get("fingerprint", {}).get("native_failures", {}).get("entries", [])):
+                    key = (entry["exception"], entry["message"], entry["function"])
+                    item = failures.setdefault(key, {"count": 0, "values": {}})
+                    item["count"] += entry["count"]
+                    kind = (entry["role"], entry["value_type"])
+                    item["values"][kind] = item["values"].get(kind, 0) + entry["count"]
+            status["native_failures"] = {
+                "total": sum(item["count"] for item in failures.values()),
+                "entries": [{"exception": k[0], "message": k[1], "function": k[2], "count": item["count"],
+                             "values": [{"role": kind[0], "value_type": kind[1], "count": count}
+                                        for kind, count in item["values"].items()]}
+                            for k, item in failures.items()],
+            }
             too_large = _too_large(store, stream_summaries)
             if too_large:
                 status["too_large"] = too_large
@@ -1549,6 +1564,9 @@ def main(argv=None) -> int:
         if repro := status.get("reproducibility"):
             if "error" not in repro:
                 redaction_note += _reproducibility_line(repro)
+        if status.get("native_failures", {}).get("total", 0):
+            redaction_note += (f"NATIVE READER: {status['native_failures']['total']} value(s) failed; "
+                               "Python was used. Full list: .ldr/last.json status.native_failures.\n")
         if fingerprint_status := status.get("fingerprint"):
             if fingerprint_status["receivers_shared"]:
                 redaction_note += (

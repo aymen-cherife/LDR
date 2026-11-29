@@ -1,0 +1,106 @@
+import pytest
+from ldr import fingerprint as fp
+
+
+class Failing:
+    def __init__(self, mode): self.mode = mode
+    def capture(self, value, budget, partial_ok):
+        fp.STATS.tmp_normalized += 17
+        if self.mode == 'exception': raise ValueError('native exploded')
+        if self.mode == 'panic': raise PanicException('native panicked')
+        return {'status':self.mode, 'visited':99, 'partial':False, 'immutable':False,
+                'normalized':17, 'digest':'a'*32}
+
+class PanicException(BaseException): pass
+PanicException.__module__ = "pyo3_runtime"
+
+@pytest.mark.parametrize('mode',['exception','panic','failed'])
+def test_native_failure_uses_python_counters_and_reports(monkeypatch,mode):
+    monkeypatch.setattr(fp,'_native_reader',None)
+    before=fp.STATS.tmp_normalized
+    expected=fp._fingerprint_details(['/tmp/native-test'],fp.Budget(),True)
+    wanted=fp.STATS.tmp_normalized-before
+    monkeypatch.setattr(fp,'_native_reader',Failing(mode))
+    before=fp.STATS.tmp_normalized
+    observed=fp._fingerprint_details(['/tmp/native-test'],fp.Budget(),True)
+    assert observed==expected
+    assert fp.STATS.tmp_normalized-before==wanted
+    assert fp.native_failures()['total'] >= 1
+
+
+def test_failed_python_remains_failed(monkeypatch):
+    monkeypatch.setattr(fp,'_native_reader',Failing('failed'))
+    monkeypatch.setattr(fp._Walk,'encode',lambda *args: (_ for _ in ()).throw(ValueError('python failed')))
+    assert fp._fingerprint_details([],fp.Budget(),True)[0]=='failed'
+
+
+def test_redacted_not_retried(monkeypatch):
+    monkeypatch.setattr(fp,'_native_reader',Failing('redacted'))
+    monkeypatch.setattr(fp._Walk,'encode',lambda *args: (_ for _ in ()).throw(AssertionError('retried')))
+    assert fp._fingerprint_details([],fp.Budget(),True)[0]=='redacted'
+
+
+def test_partial_and_control_flow_do_not_fallback(monkeypatch):
+    class Partial:
+        def capture(self, value, budget, partial_ok):
+            return {'status':'complete', 'visited':1, 'partial':True, 'immutable':False,
+                    'normalized':0, 'digest':'a'*32}
+    monkeypatch.setattr(fp, '_native_reader', Partial())
+    monkeypatch.setattr(fp._Walk, 'encode', lambda *a: (_ for _ in ()).throw(AssertionError('fallback')))
+    assert fp._fingerprint_details([], fp.Budget(), True)[0] == 'a'*32+'+'
+    class Interrupt:
+        def capture(self, *a): raise KeyboardInterrupt()
+    monkeypatch.setattr(fp, '_native_reader', Interrupt())
+    with pytest.raises(KeyboardInterrupt): fp._fingerprint_details([], fp.Budget(), True)
+
+
+def test_injected_failure_is_visible_in_result_and_output(tmp_path):
+    import json, os, sys
+    from pathlib import Path
+    from ldr import processes
+    if fp._native_reader is None: pytest.skip('native module not built')
+    root=Path(__file__).resolve().parents[1]
+    hook=tmp_path/'hook';hook.mkdir()
+    (hook/'sitecustomize.py').write_text('''import os
+if os.environ.get("LDR_RUN_CHILD") == "1":
+ from ldr import fingerprint
+ from ldr.native_bridge import Reader
+ old=Reader.capture
+ def capture(self,value,*args,**kwargs):
+  if value == "LDR_INJECTED_FAILURE" and type(value) is str: raise ValueError("injected failure")
+  return old(self,value,*args,**kwargs)
+ Reader.capture=capture
+''')
+    (tmp_path/'app.py').write_text('def sample(value):\n return value\nsample("LDR_INJECTED_FAILURE")\n')
+    env=dict(os.environ,PYTHONPATH=os.pathsep.join((str(hook),str(root))),PYTHONHASHSEED='0')
+    p=processes.run([sys.executable,'-m','ldr','run','app.py','--timeout=0'],cwd=tmp_path,env=env,capture_output=True,text=True)
+    assert p.returncode==0, p.stderr
+    result=json.loads((tmp_path/'.ldr/last.json').read_text())
+    failures=result['status']['native_failures']
+    assert failures['total'] >= 1
+    assert any(e['exception']=='builtins.ValueError' and e['message']=='injected failure' and e['function']=='sample' for e in failures['entries'])
+    assert 'Python was used' in p.stdout
+
+
+
+def test_failed_attempt_restores_cache_and_policy(monkeypatch):
+    original_policy = fp._cache_policy
+    monkeypatch.setattr(fp, '_value_cache', {'keep': ('unchanged', True)})
+    monkeypatch.setattr(fp, '_identity_cache', {})
+    class Mutating:
+        def capture(self, value, budget, partial_ok):
+            fp._value_cache.clear()
+            fp._value_cache['bad'] = ('failed', False)
+            fp._cache_policy = 'corrupted'
+            fp.SKETCH_TYPES['bad'] = 'bad'
+            raise ValueError('failed after mutation')
+    monkeypatch.setattr(fp, '_native_reader', Mutating())
+    assert fp._fingerprint_details(3,fp.Budget(),True)[0] not in fp.STATUSES
+    assert fp._value_cache == {'keep': ('unchanged', True)}
+    assert fp._cache_policy is original_policy
+    assert 'bad' not in fp.SKETCH_TYPES
+
+
+def test_no_failure_has_zero_count(monkeypatch):
+    monkeypatch.setattr(fp, '_native_failure_counts', {})
+    assert fp.native_failures() == {'total': 0, 'entries': []}
