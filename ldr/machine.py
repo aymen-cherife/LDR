@@ -659,13 +659,24 @@ def _ldr_pids(scan: dict) -> set[int]:
             pass
     family = set(roots)
     table = list_processes()
+    identities = {}
+
+    def identity(pid):
+        if pid not in identities:
+            identities[pid] = process_identity(pid)
+        return identities[pid]
+
     changed = True
     while changed:
         changed = False
         for pid, parent, _ in table:
             if parent in family and pid not in family:
-                family.add(pid)
-                changed = True
+                parent_identity, child_identity = identity(parent), identity(pid)
+                # A parent PID can be reused after the original parent exits.
+                # A process born before the current parent cannot be its child.
+                if parent_identity and child_identity and child_identity[0] >= parent_identity[0]:
+                    family.add(pid)
+                    changed = True
     family.add(os.getpid())
     return family
 
