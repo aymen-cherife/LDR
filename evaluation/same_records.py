@@ -122,10 +122,80 @@ def _raw_bytes(value):
                       default=lambda cell: {"blob_hex": cell.hex()}).encode()
 
 
-def first_differing_row(table, before, after, columns):
+# Only clock values at these exact payload paths are excluded. All surrounding
+# JSON bytes, including whitespace and key order, remain part of the comparison.
+CLOCK_FIELDS = {
+    ("stream_calls", "payload", "elapsed_ms"),
+    ("stream_calls", "payload", "timing", "elapsed_ms"),
+    ("stream_calls", "payload", "timing", "children_ms"),
+    ("stream_calls", "payload", "timing", "own_ms"),
+    ("stream_calls", "payload", "timing", "suspended_ms"),
+}
+
+
+def _without_clocks(table, column, cell, counts):
+    if (table, column) != ("stream_calls", "payload"):
+        return _raw_bytes(cell)
+    raw = _raw_bytes(cell)
+    try:
+        text = raw.decode("utf-8")
+        decoder = json.JSONDecoder()
+        spans = []
+
+        def whitespace(index):
+            while index < len(text) and text[index] in " \t\r\n":
+                index += 1
+            return index
+
+        def value(index, path):
+            index = whitespace(index)
+            if (table, column, *path) in CLOCK_FIELDS:
+                _, end = decoder.raw_decode(text, index)
+                spans.append((index, end, ".".join((table, column, *path))))
+                return end
+            if text[index] == "{":
+                index = whitespace(index + 1)
+                while text[index] != "}":
+                    key, index = decoder.raw_decode(text, index)
+                    index = whitespace(index)
+                    if text[index] != ":":
+                        raise ValueError("invalid object")
+                    index = whitespace(value(index + 1, (*path, key)))
+                    if text[index] != ",":
+                        break
+                    index = whitespace(index + 1)
+                if text[index] != "}":
+                    raise ValueError("invalid object")
+                return index + 1
+            if text[index] == "[":
+                index = whitespace(index + 1)
+                while text[index] != "]":
+                    index = whitespace(value(index, (*path, "[]")))
+                    if text[index] != ",":
+                        break
+                    index = whitespace(index + 1)
+                if text[index] != "]":
+                    raise ValueError("invalid array")
+                return index + 1
+            return decoder.raw_decode(text, index)[1]
+
+        if whitespace(value(0, ())) != len(text):
+            raise ValueError("trailing JSON")
+        for _, _, field in spans:
+            counts[field] = counts.get(field, 0) + 1
+        for start, end, _ in reversed(spans):
+            text = text[:start] + "<clock>" + text[end:]
+        return text.encode("utf-8")
+    except (ValueError, UnicodeError, IndexError, TypeError):
+        return raw
+
+
+def first_differing_row(table, before, after, columns, exclusions=None):
     """Compare actual SQL cells, never decoded marshal or JSON equivalence."""
+    if exclusions is None:
+        exclusions = {}
     for index, (left, right) in enumerate(itertools.zip_longest(before, after)):
-        if left == right:
+        if left == right and table != "stream_calls":
             continue
         present = left if left is not None else right
         key = dict(zip(columns[:2], present[:2]))
@@ -134,7 +204,9 @@ def first_differing_row(table, before, after, columns):
                     "before_hex": None if left is None else _raw_bytes(left).hex(),
                     "after_hex": None if right is None else _raw_bytes(right).hex()}
         for column, a, b in zip(columns, left, right):
-            if a != b:
+            clean_a = _without_clocks(table, column, a, exclusions)
+            clean_b = _without_clocks(table, column, b, exclusions)
+            if clean_a != clean_b:
                 return {"table": table, "row": index, "key": key, "column": column,
                         "before_hex": _raw_bytes(a).hex(), "after_hex": _raw_bytes(b).hex()}
     return None
@@ -162,14 +234,17 @@ def compare(name, before, after):
         print(json.dumps({"fixture": name, "checkout": key, "verdicts": {v: counts[v] for v in VERDICTS}}))
         valid &= all(counts[v] for v in VERDICTS)
     if "raw_tables" in before or "raw_tables" in after:
+        exclusions = {".".join(field): 0 for field in CLOCK_FIELDS}
         for table in sorted(before.get("raw_tables", {}).keys() | after.get("raw_tables", {}).keys()):
             old = before.get("raw_tables", {}).get(table, {})
             new = after.get("raw_tables", {}).get(table, {})
             difference = first_differing_row(table, old.get("rows", []), new.get("rows", []),
-                                              old.get("columns", new.get("columns", [])))
+                                              old.get("columns", new.get("columns", [])), exclusions)
             if difference:
+                print(json.dumps({"fixture": name, "excluded_clock_values": exclusions}))
                 print(json.dumps({"fixture": name, **difference}))
                 return False
+        print(json.dumps({"fixture": name, "excluded_clock_values": exclusions}))
     for section in sorted(before.keys() | after.keys()):
         if section == "raw_tables":
             continue

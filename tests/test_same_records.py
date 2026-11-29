@@ -93,3 +93,17 @@ def test_raw_snapshot_does_not_reserialize_json(tmp_path, monkeypatch):
     saved = same_records.raw_tables(tmp_path)["stream_values"]
     assert saved["columns"] == ["worker", "ordinal", "payload"]
     assert saved["rows"] == [[1, 2, {"blob_hex": payload.hex()}]]
+
+
+def test_clock_values_are_excluded_but_other_bytes_stay_raw(capsys):
+    import same_records
+    a = b'{"elapsed_ms":1, "timing":{"elapsed_ms":2,"children_ms":3,"own_ms":4,"suspended_ms":5},"evidence":"x"}'
+    b = b'{"elapsed_ms":10, "timing":{"elapsed_ms":20,"children_ms":30,"own_ms":40,"suspended_ms":50},"evidence":"x"}'
+    fields = ('worker', 'ordinal', 'payload')
+    counts = {}
+    assert same_records.first_differing_row('stream_calls', [('main', 1, a)], [('main', 1, b)], fields, counts) is None
+    assert counts == {'stream_calls.payload.elapsed_ms': 2, 'stream_calls.payload.timing.elapsed_ms': 2,
+                      'stream_calls.payload.timing.children_ms': 2, 'stream_calls.payload.timing.own_ms': 2,
+                      'stream_calls.payload.timing.suspended_ms': 2}
+    changed = b.replace(b'"evidence":"x"', b'"evidence": "x"')
+    assert same_records.first_differing_row('stream_calls', [('main', 1, a)], [('main', 1, changed)], fields, {})['column'] == 'payload'
