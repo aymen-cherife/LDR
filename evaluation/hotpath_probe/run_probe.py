@@ -29,7 +29,9 @@ failures = ['tests/test_card.py::test_card_render', 'tests/test_markdown.py::tes
 if FIXTURE == 'F':
     traced = traced[:4] + failures + traced[traced.index('--'):]
 i = traced.index('--'); traced = traced[:i] + ['--timeout=0'] + traced[i:]
-env = overhead.environment(REPO, root); env['PYTHONHASHSEED'] = '0'; env['LDR_HOTPATH_OUT'] = str(out)
+env = overhead.environment(REPO, root); env['PYTHONHASHSEED'] = '0'
+if os.environ.get('LDR_HOTPATH_OUT'): env['LDR_HOTPATH_OUT'] = str(out)
+else: env.pop('LDR_HOTPATH_OUT', None)
 with tempfile.TemporaryDirectory(prefix='ldr-hotpath-hook-') as tmp:
     hook = Path(tmp)
     source = "import runpy\n" + ("import sys\nsys.modules['ldr._native']=None\n" if READER == 'python' else '')
@@ -58,11 +60,12 @@ sum_program=0
 for process, data in rows:
     for name, (count, ns) in sorted(data['rows'].items()):
         if name != '_empty_timer' and not name.endswith('hold_inclusive'):
-            if process.startswith('program-'): sum_program += ns
+            if process.startswith('program-') and name.startswith('recording.'): sum_program += ns
         print(f'{process} {name} {count} {ns/1e9:.6f} {ns/1e9/program_wall:.6f} {ns/count if count else 0:.0f}')
     print('calibration',process,'empty_timer_ns',data['empty_timer_ns'],'dispatch_pair_ns',data['dispatch_pair_ns'],'dispatch_estimate_s', (data['dispatch_pair_ns'] or 0)*calls/1e9)
     for value in data['largest_values']: print('largest',process,json.dumps(value))
-print('program_exclusive_sum',sum_program/1e9,'remainder',program_wall-sum_program/1e9)
+dispatch = next(((data['dispatch_pair_ns'] or 0) * calls / 1e9 for process, data in rows if process.startswith('program-')), 0)
+print('program_exclusive_sum',sum_program/1e9,'estimated_dispatch',dispatch,'remainder',program_wall-sum_program/1e9-dispatch)
 print('timer_count', sum(row[0] for _, data in rows for name, row in data['rows'].items() if name != '_empty_timer'))
 for process, data in rows:
     for batch in data.get('batch_bytes', []): print('batch_bytes', process, json.dumps(batch))
