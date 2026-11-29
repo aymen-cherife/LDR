@@ -107,3 +107,21 @@ def test_clock_values_are_excluded_but_other_bytes_stay_raw(capsys):
                       'stream_calls.payload.timing.suspended_ms': 2}
     changed = b.replace(b'"evidence":"x"', b'"evidence": "x"')
     assert same_records.first_differing_row('stream_calls', [('main', 1, a)], [('main', 1, changed)], fields, {})['column'] == 'payload'
+
+
+def test_compare_prints_each_clock_exclusion(capsys):
+    import json
+    import same_records
+
+    payloads = [b'{"elapsed_ms":1,"timing":{"elapsed_ms":2,"children_ms":3,"own_ms":4,"suspended_ms":5}}',
+                b'{"elapsed_ms":6,"timing":{"elapsed_ms":7,"children_ms":8,"own_ms":9,"suspended_ms":10}}']
+    verdicts = [[str(i), 'f', verdict] for i, verdict in enumerate(same_records.VERDICTS)]
+    def snapshot(payload):
+        return {'verdicts': verdicts, 'raw_tables': {'stream_calls': {
+            'columns': ['worker', 'ordinal', 'payload'],
+            'rows': [['main', 1, {'blob_hex': payload.hex()}]]}}}
+    assert same_records.compare('fixture', snapshot(payloads[0]), snapshot(payloads[1]))
+    output = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    counts = next(item['excluded_clock_values'] for item in output if 'excluded_clock_values' in item)
+    assert set(counts) == {'.'.join(field) for field in same_records.CLOCK_FIELDS}
+    assert set(counts.values()) == {2}
