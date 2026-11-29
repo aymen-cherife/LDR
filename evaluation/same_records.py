@@ -1,7 +1,7 @@
 """Compare the evidence of two successive runs of orders, toolz or attrs.
 
 --a can be a checkout or a saved JSON dump. With no --b, print the dump.
-With both sides, print every changed record and all five verdict counts.
+With both sides, print the first raw-byte difference and all five verdict counts.
 """
 
 from __future__ import annotations
@@ -9,8 +9,8 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
-import marshal
 import os
+import sqlite3
 import sys
 import tempfile
 from collections import Counter
@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import overhead
-from dump_run import dump
+from dump_run import TABLES, dump
 
 COMMON = """
 def c1_same(value):
@@ -90,7 +90,9 @@ def run_and_dump(name, fixture, checkout):
         for version in ("first", "second"):
             path.write_bytes(prefix + source(version, pytest=is_pytest, library=name).encode())
             overhead.timed(traced, root, env)
-        return dump(root, include_records=True, include_verdicts=True)
+        result = dump(root, include_records=True, include_verdicts=True)
+        result["raw_tables"] = raw_tables(root)
+        return result
     finally:
         if original is None:
             path.unlink(missing_ok=True)
@@ -109,10 +111,47 @@ def result_body(fixture, before, after):
     return before, after
 
 
-def same_marshaled_parts(before, after):
-    # Marshal can set the reference flag differently for the same decoded string.
-    return (before is not None and after is not None and before[:-1] == after[:-1]
-            and marshal.loads(bytes.fromhex(before[-1])) == marshal.loads(bytes.fromhex(after[-1])))
+def _raw_bytes(value):
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, dict) and set(value) == {"blob_hex"}:
+        return bytes.fromhex(value["blob_hex"])
+    if isinstance(value, str):
+        return value.encode("utf-8", "surrogatepass")
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=True,
+                      default=lambda cell: {"blob_hex": cell.hex()}).encode()
+
+
+def first_differing_row(table, before, after, columns):
+    """Compare actual SQL cells, never decoded marshal or JSON equivalence."""
+    for index, (left, right) in enumerate(itertools.zip_longest(before, after)):
+        if left == right:
+            continue
+        present = left if left is not None else right
+        key = dict(zip(columns[:2], present[:2]))
+        if left is None or right is None:
+            return {"table": table, "row": index, "key": key, "column": "__row__",
+                    "before_hex": None if left is None else _raw_bytes(left).hex(),
+                    "after_hex": None if right is None else _raw_bytes(right).hex()}
+        for column, a, b in zip(columns, left, right):
+            if a != b:
+                return {"table": table, "row": index, "key": key, "column": column,
+                        "before_hex": _raw_bytes(a).hex(), "after_hex": _raw_bytes(b).hex()}
+    return None
+
+
+def raw_tables(directory):
+    """Keep selected evidence columns byte-for-byte; omit no payload fields."""
+    with sqlite3.connect(Path(directory) / ".ldr" / "traces.sqlite3") as connection:
+        run, = connection.execute("SELECT id FROM runs ORDER BY started_ns DESC LIMIT 1").fetchone()
+        result = {}
+        for table, (columns, order) in TABLES.items():
+            rows = connection.execute(f"SELECT {columns} FROM {table} WHERE run_id = ? ORDER BY {order}", (run,))
+            result[table] = {
+                "columns": [name.strip() for name in columns.split(",")],
+                "rows": [[{"blob_hex": cell.hex()} if isinstance(cell, bytes) else cell for cell in row] for row in rows],
+            }
+        return result
 
 
 def compare(name, before, after):
@@ -122,7 +161,18 @@ def compare(name, before, after):
         counts = Counter(row[2] for row in side["verdicts"])
         print(json.dumps({"fixture": name, "checkout": key, "verdicts": {v: counts[v] for v in VERDICTS}}))
         valid &= all(counts[v] for v in VERDICTS)
+    if "raw_tables" in before or "raw_tables" in after:
+        for table in sorted(before.get("raw_tables", {}).keys() | after.get("raw_tables", {}).keys()):
+            old = before.get("raw_tables", {}).get(table, {})
+            new = after.get("raw_tables", {}).get(table, {})
+            difference = first_differing_row(table, old.get("rows", []), new.get("rows", []),
+                                              old.get("columns", new.get("columns", [])))
+            if difference:
+                print(json.dumps({"fixture": name, **difference}))
+                return False
     for section in sorted(before.keys() | after.keys()):
+        if section == "raw_tables":
+            continue
         old, new = before.get(section), after.get(section)
         if old == new:
             continue
@@ -135,13 +185,15 @@ def compare(name, before, after):
         if isinstance(old, list) and isinstance(new, list):
             for index, (left, right) in enumerate(itertools.zip_longest(old, new)):
                 if left != right:
-                    equivalent = section == "call_records" and same_marshaled_parts(left, right)
-                    valid &= equivalent
-                    print(json.dumps({"fixture": name, "section": section, "row": index,
-                                      "before": left, "after": right, "decoded_equal": equivalent}))
+                    print(json.dumps({"fixture": name, "table": section, "row": index,
+                                      "key": (left or right)[:2],
+                                      "before_hex": _raw_bytes(left).hex(),
+                                      "after_hex": _raw_bytes(right).hex()}))
+                    return False
         else:
             valid = False
             print(json.dumps({"fixture": name, "section": section, "before": old, "after": new}))
+            return False
     return valid
 
 

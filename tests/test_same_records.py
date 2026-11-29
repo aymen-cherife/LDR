@@ -34,7 +34,62 @@ def test_record_gate_disables_the_existing_timeout(tmp_path,monkeypatch):
     monkeypatch.setattr(same_records.overhead,'clean',lambda *args:None)
     monkeypatch.setattr(same_records.overhead,'timed',lambda command,*args:calls.append(command))
     monkeypatch.setattr(same_records,'dump',lambda *args,**kw:{})
+    monkeypatch.setattr(same_records,'raw_tables',lambda *args:{})
     traced=[sys.executable,'-m','ldr','pytest','tests/upstream.py','--','-p','no:cacheprovider']
     same_records.run_and_dump('attrs',(tmp_path,None,traced),tmp_path)
     assert len(calls)==2
     assert all('--timeout=0' in command[:command.index('--')] for command in calls)
+
+
+def test_raw_comparison_rejects_marshal_reference_flag_differences():
+    import marshal
+    import same_records
+
+    encoded = marshal.dumps('identical text')
+    alternate = bytes([encoded[0] ^ 0x80]) + encoded[1:]
+    assert marshal.loads(encoded) == marshal.loads(alternate)
+    difference = same_records.first_differing_row(
+        'call_records', [(1, 4, encoded)], [(1, 4, alternate)], ('worker', 'ordinal', 'parts'))
+    assert difference['table'] == 'call_records'
+    assert difference['key'] == {'worker': 1, 'ordinal': 4}
+    assert difference['column'] == 'parts'
+    assert difference['before_hex'] == encoded.hex()
+    assert difference['after_hex'] == alternate.hex()
+
+
+def test_raw_comparison_reports_first_difference_only():
+    import same_records
+
+    difference = same_records.first_differing_row(
+        'stream_values', [(1, 2, b'first'), (1, 3, b'later')],
+        [(1, 2, b'FIRST'), (1, 3, b'LATER')], ('worker', 'ordinal', 'payload'))
+    assert difference['key'] == {'worker': 1, 'ordinal': 2}
+    assert difference['before_hex'] == b'first'.hex()
+    assert difference['after_hex'] == b'FIRST'.hex()
+
+
+def test_raw_comparison_includes_missing_rows():
+    import same_records
+
+    difference = same_records.first_differing_row(
+        'value_sizes', [(1, 'f', 8)], [], ('worker', 'address', 'nodes'))
+    assert difference['key'] == {'worker': 1, 'address': 'f'}
+    assert difference['after_hex'] is None
+
+
+
+def test_raw_snapshot_does_not_reserialize_json(tmp_path, monkeypatch):
+    import sqlite3
+    import same_records
+
+    (tmp_path / ".ldr").mkdir()
+    payload = b'{ "b":2, "a":1, "ms":3 }'
+    with sqlite3.connect(tmp_path / ".ldr" / "traces.sqlite3") as connection:
+        connection.execute("create table runs (id text, started_ns integer)")
+        connection.execute("insert into runs values ('run', 1)")
+        connection.execute("create table stream_values (run_id text, worker integer, ordinal integer, payload blob)")
+        connection.execute("insert into stream_values values ('run', 1, 2, ?)", (payload,))
+    monkeypatch.setattr(same_records, "TABLES", {"stream_values": ("worker, ordinal, payload", "worker, ordinal")})
+    saved = same_records.raw_tables(tmp_path)["stream_values"]
+    assert saved["columns"] == ["worker", "ordinal", "payload"]
+    assert saved["rows"] == [[1, 2, {"blob_hex": payload.hex()}]]
