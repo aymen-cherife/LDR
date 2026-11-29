@@ -22,10 +22,11 @@ class NativeGuard:
 
 
 def main():
-    nodes = json.loads(Path('native-skips.json').read_text(encoding='utf8'))
+    inventories = sorted(Path('native-inventories').glob('*/native-skips.json'))
+    nodes = sorted({node for path in inventories for node in json.loads(path.read_text(encoding='utf8'))})
     if not nodes:
         raise SystemExit('Native-skip inventory is empty; refusing to pass an empty gate')
-    print(f'Running {len(nodes)} tests that skipped without the native module', flush=True)
+    print(f'Running {len(nodes)} tests from {len(inventories)} native-skip inventories', flush=True)
     return pytest.main(['-q', '-ra', *nodes], plugins=[NativeGuard()])
 
 
