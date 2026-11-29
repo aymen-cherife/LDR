@@ -6,6 +6,7 @@ from ldr import machine
 
 def test_macos_processes_and_identity_use_system_process_table(monkeypatch):
     monkeypatch.setattr(machine, 'DARWIN', True, raising=False)
+    monkeypatch.setattr(machine, 'WINDOWS', False)
     def run(args, **kwargs):
         if '-p' in args:
             return SimpleNamespace(returncode=0, stdout='Mon Jan  1 00:00:00 2024 /usr/bin/python3\n')
@@ -18,6 +19,7 @@ def test_macos_processes_and_identity_use_system_process_table(monkeypatch):
 
 def test_macos_cpu_sample_uses_batched_process_times(monkeypatch):
     monkeypatch.setattr(machine, 'DARWIN', True, raising=False)
+    monkeypatch.setattr(machine, 'WINDOWS', False)
     snapshots = iter([[(123, 1, 'python', 3.0)], [(123, 1, 'python', 5.0)]])
     monkeypatch.setattr(machine, '_darwin_processes', lambda: next(snapshots), raising=False)
     times = iter([(20, 100), (25, 110)])
@@ -32,6 +34,7 @@ def test_macos_cpu_sample_uses_batched_process_times(monkeypatch):
 
 def test_macos_open_file_holders_use_lsof(monkeypatch):
     monkeypatch.setattr(machine, 'DARWIN', True, raising=False)
+    monkeypatch.setattr(machine, 'WINDOWS', False)
     monkeypatch.setattr(machine.processes, 'run', lambda *a, **k: SimpleNamespace(stdout='p123\n', returncode=0))
     monkeypatch.setattr(machine, 'process_identity', lambda pid: (0, 'python'))
     assert machine.holders('/tmp/database') == [(123, 'python')]
