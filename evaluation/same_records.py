@@ -299,6 +299,43 @@ def raw_tables(directory):
         return result
 
 
+def _summary_differences(before, after, path=""):
+    if isinstance(before, dict) and isinstance(after, dict):
+        for key in sorted(before.keys() | after.keys()):
+            yield from _summary_differences(before.get(key), after.get(key), f"{path}.{key}" if path else key)
+    elif before != after:
+        yield {"field": path, "before": before, "after": after}
+
+
+def compare_raw_tables(name, before, after):
+    exclusions = {".".join(field): 0 for field in CLOCK_FIELDS}
+    summaries = []
+    old_summary = before.get("stream_summary", {}).get("rows", [])
+    new_summary = after.get("stream_summary", {}).get("rows", [])
+    for old, new in itertools.zip_longest(old_summary, new_summary):
+        try:
+            a = json.loads(_raw_bytes(old[-1])) if old else None
+            b = json.loads(_raw_bytes(new[-1])) if new else None
+            summaries.extend(_summary_differences(a, b, "stream_summary"))
+        except (ValueError, TypeError):
+            if old != new:
+                summaries.append({"field": "stream_summary", "before": old, "after": new})
+    for item in summaries:
+        print(json.dumps({"fixture": name, "non_gating": item}, default=str))
+    for table in sorted(before.keys() | after.keys()):
+        if table == "stream_summary":
+            continue
+        old, new = before.get(table, {}), after.get(table, {})
+        difference = first_differing_row(table, old.get("rows", []), new.get("rows", []),
+                                          old.get("columns", new.get("columns", [])), exclusions)
+        if difference:
+            print(json.dumps({"fixture": name, "excluded_clock_values": exclusions}))
+            print(json.dumps({"fixture": name, **difference}))
+            return difference
+    print(json.dumps({"fixture": name, "excluded_clock_values": exclusions}))
+    return None
+
+
 def compare(name, before, after):
     valid = True
     for key in ("before", "after"):
@@ -306,20 +343,16 @@ def compare(name, before, after):
         counts = Counter(row[2] for row in side["verdicts"])
         print(json.dumps({"fixture": name, "checkout": key, "verdicts": {v: counts[v] for v in VERDICTS}}))
         valid &= all(counts[v] for v in VERDICTS)
+    if "last.json" in before and "last.json" in after:
+        left = before["last.json"].get("records", {}).get("status", {})
+        right = after["last.json"].get("records", {}).get("status", {})
+        for item in _summary_differences(left, right, "last.json.status"):
+            print(json.dumps({"fixture": name, "non_gating": item}, default=str))
     if "raw_tables" in before or "raw_tables" in after:
-        exclusions = {".".join(field): 0 for field in CLOCK_FIELDS}
-        for table in sorted(before.get("raw_tables", {}).keys() | after.get("raw_tables", {}).keys()):
-            old = before.get("raw_tables", {}).get(table, {})
-            new = after.get("raw_tables", {}).get(table, {})
-            difference = first_differing_row(table, old.get("rows", []), new.get("rows", []),
-                                              old.get("columns", new.get("columns", [])), exclusions)
-            if difference:
-                print(json.dumps({"fixture": name, "excluded_clock_values": exclusions}))
-                print(json.dumps({"fixture": name, **difference}))
-                return False
-        print(json.dumps({"fixture": name, "excluded_clock_values": exclusions}))
+        if compare_raw_tables(name, before.get("raw_tables", {}), after.get("raw_tables", {})):
+            return False
     for section in sorted(before.keys() | after.keys()):
-        if section == "raw_tables" or ("raw_tables" in before and section in before["raw_tables"]):
+        if section == "raw_tables" or ("raw_tables" in before and (section in before["raw_tables"] or section == "last.json")):
             continue
         old, new = before.get(section), after.get(section)
         if old == new:

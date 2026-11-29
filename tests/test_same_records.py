@@ -157,3 +157,17 @@ def test_labelled_span_exclusion_is_counted():
     assert same_records.first_differing_row('stream_values', [(1, a)], [(1, b)], ('worker','payload'), counts) is None
     assert counts['labelled_id_order_spans'] == 2
     assert same_records.first_differing_row('stream_values', [(1, a)], [(1, b.replace(b', C}', b', D}'))], ('worker','payload'), {})
+
+
+def test_summary_differences_are_reported_without_failing_gate(capsys):
+    import json, same_records
+    def side(number, signature):
+        verdicts = [[str(i),'f',v] for i,v in enumerate(same_records.VERDICTS)]
+        return {'verdicts':verdicts, 'raw_tables': {
+            'stream_summary': {'columns':['worker','summary'], 'rows':[['main', json.dumps({'fingerprint':{'tmp_normalized':number},'previous_load_s':number})]]},
+            'call_records': {'columns':['worker','ordinal','signature'], 'rows':[['main',1,signature]]}}}
+    assert same_records.compare('attrs',side(10,'digest'),side(11,'digest'))
+    output=capsys.readouterr().out
+    assert 'tmp_normalized' in output and '10' in output and '11' in output
+    assert 'previous_load_s' in output
+    assert not same_records.compare('attrs',side(10,'digest'),side(11,'other'))
