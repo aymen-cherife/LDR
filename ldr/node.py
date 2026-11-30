@@ -305,6 +305,16 @@ class _StateObjects(set):
 
 
 
+def _state_path(path):
+    """Join a reference path only when it is printed, without copying ancestors."""
+    parts = []
+    while not isinstance(path, str):
+        path, part = path
+        parts.append(part)
+    parts.append(path)
+    return "".join(reversed(parts))
+
+
 def _state_parts(value, pieces, path, active):
     leaf = _state_leaf(value)
     if leaf is not None:
@@ -336,7 +346,7 @@ def _state_parts(value, pieces, path, active):
         return
     known = active.first.get(marker)
     if known is not None:
-        pieces.append("<same object as " + known[1] + ">")
+        pieces.append("<same object as " + _state_path(known[1]) + ">")
         return
     container = kind in (dict, list, tuple, set, frozenset, collections.deque, array.array)
     reading = None if container else (active.fields[marker][0] if marker in active.fields else read(value))
@@ -351,12 +361,12 @@ def _state_parts(value, pieces, path, active):
             for index, (key, item) in enumerate(value.items()):
                 if index:
                     pieces.append(", ")
-                yield key, pieces, path + f".keys[{index}]"
+                yield key, pieces, (path, f".keys[{index}]")
                 pieces.append(": ")
                 if is_secret_name(key):
                     pieces.append(repr(by_name_placeholder(item)))
                 else:
-                    yield item, pieces, path + f".values[{index}]"
+                    yield item, pieces, (path, f".values[{index}]")
             pieces.append("}")
         elif kind is set or kind is frozenset:
             ordered = list(value)
@@ -381,7 +391,7 @@ def _state_parts(value, pieces, path, active):
             for index, item in enumerate(ordered):
                 part = []
                 mark = marked.get(id(item), "")
-                yield item, part, path + f"[{index}]" + mark.replace("<id-order group ", "<id-order positions ")
+                yield item, part, (path, f"[{index}]" + mark.replace("<id-order group ", "<id-order positions "))
                 text = "".join(part)
                 if mark and (index == 0 or marked.get(id(ordered[index - 1])) != mark):
                     text = mark + text
@@ -407,7 +417,7 @@ def _state_parts(value, pieces, path, active):
             for index, item in enumerate(value):
                 if index:
                     pieces.append(", ")
-                yield item, pieces, path + f"[{index}]"
+                yield item, pieces, (path, f"[{index}]")
             pieces.append(suffix)
         else:
             if reading is None:
@@ -422,7 +432,7 @@ def _state_parts(value, pieces, path, active):
                 if name is not None and is_secret_name(name):
                     pieces.append(by_name_placeholder(item))
                 else:
-                    yield item, pieces, path + ("." + name if name is not None else f"[{index}]")
+                    yield item, pieces, (path, "." + name if name is not None else f"[{index}]")
             pieces.append(")")
     finally:
         active.remove(marker)

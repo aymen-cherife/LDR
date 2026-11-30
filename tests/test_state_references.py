@@ -10,6 +10,38 @@ import pytest
 from ldr.node import Node, _state_value, capture_state
 
 
+def test_deep_state_paths_store_each_segment_once(monkeypatch):
+    from ldr import node
+
+    depth = 2000
+    value = 0
+    for _ in range(depth):
+        value = [value]
+    original = node._state_parts
+    path_characters = []
+
+    def parts(value, pieces, path, active):
+        # Count the text owned by each path, not references to its parent.
+        path_characters.append(len(path) if isinstance(path, str) else len(path[1]))
+        return original(value, pieces, path, active)
+
+    monkeypatch.setattr(node, "_state_parts", parts)
+    assert node._state_value(value) == "[" * depth + "0" + "]" * depth
+    assert sum(path_characters) == 1 + 3 * depth
+
+
+def test_deep_back_reference_joins_the_original_access_path():
+    depth = 2000
+    shared = [1]
+    nested = shared
+    for _ in range(depth):
+        nested = [nested]
+    assert _state_value([nested, shared]) == (
+        "[" + "[" * depth + "[1]" + "]" * depth
+        + ", <same object as $[0]" + "[0]" * depth + ">]"
+    )
+
+
 def test_diamond_renders_repeated_children_as_reference():
     value = [1]
     assert _state_value([value, value]) == "[[1], <same object as $[0]>]"
