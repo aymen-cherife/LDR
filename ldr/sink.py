@@ -318,6 +318,7 @@ class _Client:
         address, key = token.rsplit("|", 1)
         self.connection = Client(address, authkey=bytes.fromhex(key))
         self.lock = threading.Lock()
+        self._requests = threading.Lock()
 
     def send(self, message):
         data = marshal.dumps(message)
@@ -326,8 +327,10 @@ class _Client:
 
     def request(self, message):
         data = marshal.dumps(message)
-        with self.lock:
-            self.connection.send_bytes(data)
+        # Replies remain ordered, while one-way writes need only the send lock.
+        with self._requests:
+            with self.lock:
+                self.connection.send_bytes(data)
             return marshal.loads(self.connection.recv_bytes())
 
 

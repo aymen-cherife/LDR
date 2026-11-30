@@ -60,6 +60,13 @@ busy_timeout = 30 # seconds
 is how long a writer can wait for a lock. The database uses WAL on SQLite
 releases with the WAL-reset fix and rollback journaling on earlier releases.
 
+The recording thread hands completed batches to its sending thread. Pending
+and in-flight calls share one `batch_size` allowance; recording waits for an
+acknowledgement only when that allowance is full. Finishing a run drains all
+batches. One-way metadata messages can be sent while a batch reply is pending;
+request replies remain ordered. A write failure retains the same
+incomplete-recording disclosure.
+
 LDR streams completed in-scope calls into SQLite. It keeps fingerprints for
 each call and stores detail according to the keep rules. An actual write
 failure marks the recording incomplete and reports the committed call count,

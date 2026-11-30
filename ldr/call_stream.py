@@ -44,6 +44,8 @@ class CallStream:
         self.store = store
         self.worker = worker
         self.lock = RLock()
+        self._batch_ready = threading.Condition(self.lock)
+        self._inflight = 0
         self.active = {}
         self.next_ordinal = 0
         self.completed = 0
@@ -229,6 +231,11 @@ class CallStream:
         input_changes=None,
     ):
         with self.lock:
+            # Pending and in-flight calls share the existing one-batch allowance.
+            while (getattr(self.store, "remote", False) and self._inflight + len(self.pending_fp) >= self.store.batch_size
+                   and self.keeping_details):
+                self._batch_ready.notify_all()
+                self._batch_ready.wait()
             entry = self.active.pop(id(frame), None)
             if entry is None:
                 return
@@ -350,14 +357,32 @@ class CallStream:
                 self.flush()
 
     def _flush_periodically(self):
-        """Send what is pending every FLUSH_INTERVAL. Runs on a thread LDR does not record."""
+        """Send detached batches without holding the recording lock through I/O."""
         while True:
-            time.sleep(FLUSH_INTERVAL)
-            with self.lock:
-                if self.finished:
+            batch = None
+            with self._batch_ready:
+                if not self.finished and len(self.pending_fp) < self.store.batch_size:
+                    self._batch_ready.wait(FLUSH_INTERVAL)
+                if not self.keeping_details:
+                    self.pending.clear()
+                    self.pending_fp.clear()
+                    self.sizes.clear()
+                    self._batch_ready.notify_all()
+                if self.finished and not (self.pending or self.pending_fp):
                     return
-                if self.pending or self.pending_fp:
-                    self.flush()
+                if self.keeping_details and (self.pending or self.pending_fp):
+                    batch = self.pending, self.pending_fp, self.sizes
+                    self.pending, self.pending_fp, self.sizes = [], [], []
+                    self._inflight = len(batch[1])
+            if batch is not None:
+                self._write_batch(*batch)
+                with self._batch_ready:
+                    self._inflight = 0
+                    if not self.keeping_details:
+                        self.pending.clear()
+                        self.pending_fp.clear()
+                        self.sizes.clear()
+                    self._batch_ready.notify_all()
             if self.boundaries is not None:
                 with self.boundaries.lock:
                     self.boundaries._flush()
@@ -377,31 +402,40 @@ class CallStream:
             return "changed"
         return "same" if comparable else "not compared"
 
-    def flush(self):
-        if self.keeping_details and (self.pending or self.pending_fp):
-            try:
-                self.stored += self.store.append_stream(self.worker, self.pending, self.pending_fp, self.sizes)
-                self.fingerprinted += len(self.pending_fp)
-            except (OSError, EOFError, sqlite3.Error) as exc:
+    def _write_batch(self, rows, fingerprints, sizes):
+        try:
+            stored = self.store.append_stream(self.worker, rows, fingerprints, sizes)
+        except (OSError, EOFError, sqlite3.Error) as exc:
+            with self.lock:
                 self.write_failed = True
                 self.incomplete = getattr(exc, "failure", None) or recording_failure(
                     self.store.path, exc, self.fingerprinted, self.last_address
                 )
-            else:
-                if self.pending_fp:
-                    self.last_address = self.pending_fp[-1][1]
-            self.pending.clear()
-            self.pending_fp.clear()
-            self.sizes.clear()
-        elif not self.keeping_details:
-            self.pending.clear()
-            self.pending_fp.clear()
-            self.sizes.clear()
+        else:
+            with self.lock:
+                self.stored += stored
+                self.fingerprinted += len(fingerprints)
+                if fingerprints:
+                    self.last_address = fingerprints[-1][1]
+
+    def flush(self):
+        if getattr(self.store, "remote", False):
+            with self._batch_ready:
+                self._batch_ready.notify_all()
+            return
+        if self.keeping_details and (self.pending or self.pending_fp):
+            self._write_batch(self.pending, self.pending_fp, self.sizes)
+        self.pending.clear()
+        self.pending_fp.clear()
+        self.sizes.clear()
 
     def finish(self):
         with self.lock:
             self.finished = True
             self.flush()
+            if getattr(self.store, "remote", False):
+                while self._inflight or self.pending or self.pending_fp:
+                    self._batch_ready.wait()
             summary = {
                 "started": self.next_ordinal,
                 "stored": self.stored,

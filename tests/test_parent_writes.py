@@ -186,3 +186,21 @@ def test_detached_run_reports_a_recording_failure_without_changing_target_exit(t
     assert reference["same"] == 1 and reference["missing"] == 0
     assert reference["stopped"] == {"reason": "write failed", "address": "app.py:work#1"}
     assert "comparison stops at write failed after app.py:work#1" in (result.stdout + result.stderr).lower()
+
+
+def test_uncaught_exception_keeps_all_completed_batches(tmp_path):
+    (tmp_path / 'pyproject.toml').write_text('[tool.ldr.storage]\nbatch_size = 4\n')
+    (tmp_path / 'app.py').write_text(
+        'def work(value):\n    return value\n\n'
+        'for i in range(17):\n    work(i)\n'
+        'raise ValueError("fixture outcome")\n'
+    )
+    result = processes.run([sys.executable, '-m', 'ldr', 'run', 'app.py'],
+                           cwd=tmp_path, env=environment(), capture_output=True, text=True,
+                           timeout=120)
+    assert result.returncode == 1
+    assert 'ValueError: fixture outcome' in result.stdout + result.stderr
+    assert stored(tmp_path)[0] == 17
+    with sqlite3.connect(tmp_path / '.ldr' / 'traces.sqlite3') as db:
+        rows = db.execute('SELECT ordinal, frame_id FROM call_records ORDER BY ordinal').fetchall()
+    assert rows == [(i, f'app.py:work#{i}') for i in range(1, 18)]
