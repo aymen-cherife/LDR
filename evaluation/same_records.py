@@ -128,6 +128,11 @@ def _raw_bytes(value):
 # Only clock values at these exact payload paths are excluded. All surrounding
 # JSON bytes, including whitespace and key order, remain part of the comparison.
 CLOCK_FIELDS = {
+    ("calls", "payload", "ms"),
+    ("calls", "payload", "timing", "elapsed_ms"),
+    ("calls", "payload", "timing", "children_ms"),
+    ("calls", "payload", "timing", "own_ms"),
+    ("calls", "payload", "timing", "suspended_ms"),
     ("stream_summary", "summary", "previous_load_s"),
     ("stream_calls", "payload", "elapsed_ms"),
     ("stream_calls", "payload", "timing", "elapsed_ms"),

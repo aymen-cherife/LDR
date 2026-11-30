@@ -107,6 +107,7 @@ def test_clock_values_are_excluded_but_other_bytes_stay_raw(capsys):
 
 def test_compare_prints_each_clock_exclusion(capsys):
     import json
+
     import same_records
 
     payloads = [b'{"elapsed_ms":1,"timing":{"elapsed_ms":2,"children_ms":3,"own_ms":4,"suspended_ms":5}}',
@@ -181,3 +182,17 @@ def test_call_timing_differences_printed_without_gating(capsys):
     assert same_records.compare_raw_tables('fixture',side(1),side(2)) is None
     text=capsys.readouterr().out
     assert 'stream_calls.payload.elapsed_ms' in text and '"before": 1' in text and '"after": 2' in text
+
+
+def test_legacy_call_clock_values_are_counted_without_masking_evidence():
+    import sys
+    sys.path.insert(0, str(Path(__file__).parents[1] / "evaluation"))
+    import same_records
+    before = b'{"ms":1,"timing":{"elapsed_ms":1,"own_ms":1,"children_ms":0,"suspended_ms":0},"error":"x"}'
+    after = b'{"ms":2,"timing":{"elapsed_ms":2,"own_ms":2,"children_ms":0,"suspended_ms":0},"error":"x"}'
+    counts = {}
+    left = same_records._without_clocks('calls', 'payload', before, counts)
+    right = same_records._without_clocks('calls', 'payload', after, counts)
+    assert left == right
+    assert counts['calls.payload.ms'] == 2
+    assert left != same_records._without_clocks('calls', 'payload', after.replace(b'"x"', b'"y"'), {})
