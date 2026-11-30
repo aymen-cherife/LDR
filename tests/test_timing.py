@@ -8,6 +8,29 @@ from ldr.node import Node
 from ldr.render import render_inspection
 
 
+@pytest.mark.parametrize('shadow', [False, True])
+def test_return_matching_top_frame_needs_no_stack_search(monkeypatch, shadow):
+    import builtins
+    frame = object()
+    if shadow:
+        entry = tracer._Shadow(code=None, fid=id(frame), address=0)
+    else:
+        entry = Node(name='value')
+        entry.__dict__['_fid'] = id(frame)
+    searches = []
+    def searched_range(*args):
+        searches.append(args)
+        return builtins.range(*args)
+    monkeypatch.setattr(tracer, 'range', searched_range, raising=False)
+    recorder = tracer.Recorder(scope=[])
+    token = tracer._stack.set((entry,))
+    try:
+        assert recorder._matching_stack(frame) == ((), entry)
+        assert searches == []
+    finally:
+        tracer._stack.reset(token)
+
+
 @pytest.fixture
 def timed_program(tmp_path, monkeypatch):
     now = 0

@@ -765,7 +765,10 @@ class Recorder:
         if not stack:
             return None
         fid = id(frame)
-        for index in range(len(stack) - 1, -1, -1):
+        entry = stack[-1]
+        if self._entry_fid(entry) == fid:
+            return stack[:-1], entry
+        for index in range(len(stack) - 2, -1, -1):
             entry = stack[index]
             if self._entry_fid(entry) == fid:
                 if index != len(stack) - 1:
