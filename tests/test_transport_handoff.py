@@ -166,3 +166,35 @@ def test_one_way_messages_do_not_wait_for_a_batch_reply(monkeypatch):
         request.join(10)
         sender.join(10)
     assert messages == [('request',), ('message',)]
+
+
+def test_full_allowance_waits_before_the_completed_call_returns():
+    entered, release, waiting = threading.Event(), threading.Event(), threading.Event()
+    def append(*args):
+        entered.set()
+        assert release.wait(10)
+        return 0
+    store = SimpleNamespace(remote=True, capture_boundaries=False, reference_run=None,
+                            batch_size=1, capture_deep=False, capture_lines=False,
+                            first_calls=8, last_calls=2, append_stream=append,
+                            finish_stream=lambda *args: None)
+    stream = CallStream(store, 'main')
+    original = stream._batch_ready.wait
+    def wait(timeout=None):
+        if threading.current_thread() is producer:
+            waiting.set()
+        return original(timeout)
+    stream._batch_ready.wait = wait
+    frame = SimpleNamespace(f_back=None)
+    def record():
+        stream.start(frame, 'f#1', 'f', {}, None, detail=False)
+        stream.close(frame, 'f#1', {}, 'a' * 32, None, None, None)
+    producer = threading.Thread(target=record)
+    producer.start()
+    try:
+        assert entered.wait(10)
+        assert waiting.wait(2), 'full allowance returned without waiting for acknowledgement'
+    finally:
+        release.set()
+        producer.join(10)
+        stream.finish()

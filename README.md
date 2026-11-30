@@ -62,7 +62,8 @@ releases with the WAL-reset fix and rollback journaling on earlier releases.
 
 The recording thread hands completed batches to its sending thread. Pending
 and in-flight calls share one `batch_size` allowance; recording waits for an
-acknowledgement only when that allowance is full. Finishing a run drains all
+acknowledgement only when that allowance is full, before the call that fills
+it returns to the program. Finishing a run drains all
 batches. One-way metadata messages can be sent while a batch reply is pending;
 request replies remain ordered. A write failure retains the same
 incomplete-recording disclosure.

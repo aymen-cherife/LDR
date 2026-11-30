@@ -310,7 +310,7 @@ class CallStream:
             if timeline is not None:
                 self.deep_observed += timeline.observed
             if not (detail and self.keeping_details):
-                if len(self.pending_fp) >= self.store.batch_size:
+                if self._inflight + len(self.pending_fp) >= self.store.batch_size:
                     self.flush()
                 return
             fields = {
@@ -353,7 +353,7 @@ class CallStream:
                     }
             payload = _encode(fields)
             self.pending.append((ordinal, frame_id, parent, payload, data, timeline))
-            if len(self.pending) >= self.store.batch_size or len(self.pending_fp) >= self.store.batch_size:
+            if len(self.pending) >= self.store.batch_size or self._inflight + len(self.pending_fp) >= self.store.batch_size:
                 self.flush()
 
     def _flush_periodically(self):
@@ -422,6 +422,10 @@ class CallStream:
         if getattr(self.store, "remote", False):
             with self._batch_ready:
                 self._batch_ready.notify_all()
+                # Reaching the bound waits here, before user code can kill the
+                # process after the completed call (including batch_size=1).
+                while self.keeping_details and self._inflight + len(self.pending_fp) >= self.store.batch_size:
+                    self._batch_ready.wait()
             return
         if self.keeping_details and (self.pending or self.pending_fp):
             self._write_batch(self.pending, self.pending_fp, self.sizes)
