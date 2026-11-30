@@ -94,7 +94,7 @@ class _ObservedFrame:
     node: Node
     parent_id: str | None
     depth: int
-    path: tuple[str, ...]
+    path: frozenset[str]
     completion: int
 
 
@@ -106,17 +106,17 @@ def _observed_frames(roots: list[Node]) -> list[_ObservedFrame]:
         node: Node,
         parent_id: str | None,
         depth: int,
-        path: tuple[str, ...],
+        path: frozenset[str],
     ) -> None:
         nonlocal completion
-        here = path + (node.frame_id,)
+        here = path | {node.frame_id}
         for child in node.children:
             visit(child, node.frame_id or parent_id, depth + 1, here)
         completion += 1
         frames.append(_ObservedFrame(node, parent_id, depth, here, completion))
 
     for root in roots:
-        visit(root, None, 0, ())
+        visit(root, None, 0, frozenset())
     return frames
 
 

@@ -12,6 +12,25 @@ from ldr import processes
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_branch_membership_does_not_scan_unrelated_ancestor_ids():
+    from ldr.node import Node
+    from ldr.suggest import _observed_frames
+
+    comparisons = []
+    class Address(str):
+        __hash__ = str.__hash__
+        def __eq__(self, other):
+            comparisons.append((self, other))
+            return str.__eq__(self, other)
+
+    root = Node(name='root', frame_id=Address('root'))
+    root.children.append(Node(name='child', frame_id=Address('child')))
+    observed = _observed_frames([root])
+    comparisons.clear()
+    assert Address('unrelated') not in observed[0].path
+    assert comparisons == []
+
+
 def invoke(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1")
     return processes.run(

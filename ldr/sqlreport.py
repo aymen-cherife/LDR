@@ -211,8 +211,16 @@ def failure_tree(store, root_address: str, locations: dict, limit: int = FAILURE
     prefix = root_address
     with _open(store) as connection:
         table = _table(connection, store.run_id)
-        where = "run_id = ? AND (frame_id = ? OR substr(frame_id, 1, ?) = ?)"
-        arguments = (store.run_id, prefix, len(prefix) + 1, prefix + "/")
+        # '/' immediately precedes '0' in SQLite's binary collation. This
+        # range is exactly the slash descendants, including Unicode names,
+        # without extracting a substring from every candidate record.
+        where = "run_id = ? AND (frame_id = ? OR (frame_id >= ? AND frame_id < ?))"
+        arguments = (store.run_id, prefix, prefix + "/", prefix + "0")
+        if "\0" in prefix:
+            # SQLite string functions stop at NUL; preserve the original
+            # predicate for such synthetic code-object names.
+            where = "run_id = ? AND (frame_id = ? OR substr(frame_id, 1, ?) = ?)"
+            arguments = (store.run_id, prefix, len(prefix) + 1, prefix + "/")
         columns = "worker, ordinal, frame_id, parent, function, error"
         recent = connection.execute(
             f"SELECT {columns} FROM {table} WHERE {where} ORDER BY ordinal DESC LIMIT ?", (*arguments, limit)

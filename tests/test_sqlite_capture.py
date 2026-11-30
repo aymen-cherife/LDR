@@ -16,6 +16,25 @@ from ldr import processes
 REPO = Path(__file__).resolve().parents[1]
 
 
+def test_failure_tree_matches_exact_slash_descendants_without_substrings():
+    from types import SimpleNamespace
+    from ldr import sqlreport
+
+    connection = sqlite3.connect(':memory:')
+    connection.execute('CREATE TABLE call_records_stage (run_id, worker, ordinal, frame_id TEXT, parent, function, error)')
+    connection.execute('CREATE TABLE stream_calls (run_id, frame_id, payload)')
+    addresses = ['root', 'root/日本', 'root/é/x', 'root!', 'root0', 'root2/x']
+    for ordinal, address in enumerate(addresses):
+        connection.execute('INSERT INTO call_records_stage VALUES (?, ?, ?, ?, ?, ?, ?)',
+                           ('r', 'main', ordinal, address, None, 'app.py:f', 'Error'))
+    statements = []
+    connection.set_trace_callback(statements.append)
+    store = SimpleNamespace(run_id='r', _connect=lambda: connection)
+    root = sqlreport.failure_tree(store, 'root', {})
+    assert {node.frame_id for node in root.walk()} == set(addresses[:3])
+    assert not any('substr(' in statement.lower() for statement in statements)
+
+
 def invoke(project, *args):
     return processes.run(
         [sys.executable, "-m", "ldr", *args],
