@@ -243,3 +243,7 @@ LDR 0.6.0 is still a prototype. The current goal is to measure whether structure
 
 On Linux, an exited supervisor awaiting reaping counts as gone; a waiter does
 not keep waiting merely because that zombie still has a process ID.
+
+Dead-run cleanup and retention remove evidence from every managed table present
+in the store, including legacy address-based size rows after a P2 migration.
+Fresh stores need no empty legacy table.

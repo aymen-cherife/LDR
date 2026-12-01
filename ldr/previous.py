@@ -278,6 +278,13 @@ _TABLES = (
 )
 
 
+def run_tables(connection):
+    """Managed evidence tables present in this database, including legacy sizes."""
+    present = {row[0] for row in connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    return tuple(table for table in _TABLES if table in present)
+
+
 def doomed(connection, keep: int) -> list[str]:
     """The runs beyond the newest ``keep`` of each target, with the reruns that belong to them.
 
@@ -319,13 +326,11 @@ def prune(directory: str, keep: int = KEEP_RUNS) -> list[str]:
         found = [run_id for run_id in doomed(connection, keep) if run_id not in live]
         if not found:
             return []
-        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        tables = run_tables(connection)
         with connection:
             for chunk in (found[i:i + 200] for i in range(0, len(found), 200)):
                 marks = ",".join("?" * len(chunk))
-                for table in _TABLES:
-                    if table not in tables:
-                        continue
+                for table in tables:
                     connection.execute(f"DELETE FROM {table} WHERE run_id IN ({marks})", chunk)
                 connection.execute(f"DELETE FROM runs WHERE id IN ({marks})", chunk)
         shrink(connection)

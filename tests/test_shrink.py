@@ -76,7 +76,7 @@ def test_the_deleted_rows_are_gone_from_every_table(tmp_path):
     previous.prune(str(tmp_path / ".ldr"), 1)
     with closing(sqlite3.connect(database(tmp_path))) as connection:
         (kept,) = connection.execute("SELECT id FROM runs").fetchone()
-        for table in previous._TABLES:
+        for table in previous.run_tables(connection):
             others = connection.execute(f"SELECT COUNT(*) FROM {table} WHERE run_id != ?", (kept,)).fetchone()[0]
             assert others == 0, table
     assert 0 < count(tmp_path, "call_records") < kept_before

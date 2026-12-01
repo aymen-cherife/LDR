@@ -456,12 +456,13 @@ def mark_dead(directory: str) -> str | None:
 
 
 def delete_rows(connection, run_ids: list[str]) -> None:
-    from .previous import _TABLES
+    from .previous import run_tables
 
+    tables = run_tables(connection)
     with connection:
         for chunk in (run_ids[i:i + 100] for i in range(0, len(run_ids), 100)):
             marks = ",".join("?" * len(chunk))
-            for table in _TABLES:
+            for table in tables:
                 connection.execute(f"DELETE FROM {table} WHERE run_id IN ({marks})", chunk)
             connection.execute(f"DELETE FROM runs WHERE id IN ({marks})", chunk)
 

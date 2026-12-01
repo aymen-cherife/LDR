@@ -183,3 +183,24 @@ def test_killed_process_keeps_database_integrity(tmp_path, victim):
                     for table in ('call_records', 'call_records_stage'))
         assert 1500 <= count <= 2500
         assert sqlite_store.value_size_rows(connection, run_id)
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_cleanup_deletes_every_present_size_representation(tmp_path, legacy):
+    from ldr import machine, previous
+    with sqlite3.connect(tmp_path / 'cleanup.sqlite3') as connection:
+        connection.executescript(sqlite_store.SCHEMA)
+        connection.executemany('INSERT INTO runs VALUES (?, ?, ?, ?)',
+            [('dead', 1, '{}', '{}'), ('keep', 2, '{}', '{}')])
+        if legacy:
+            connection.execute('CREATE TABLE value_sizes_legacy AS SELECT run_id,worker,CAST(ordinal AS TEXT) AS address,phase,role,name,type,nodes FROM value_sizes')
+            connection.executemany('INSERT INTO value_sizes_legacy VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                [(run, 'main', 'f#1', 'entry', 'argument', 'x', 'int', 1) for run in ['dead', 'keep']])
+        machine.delete_rows(connection, ['dead'])
+        assert connection.execute('SELECT id FROM runs').fetchall() == [('keep',)]
+        tables = previous.run_tables(connection)
+        assert ('value_sizes_legacy' in tables) is legacy
+        for table in tables:
+            assert connection.execute(f'SELECT count(*) FROM {table} WHERE run_id=?', ('dead',)).fetchone() == (0,)
+        if legacy:
+            assert connection.execute('SELECT run_id FROM value_sizes_legacy').fetchall() == [('keep',)]
