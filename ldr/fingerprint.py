@@ -701,7 +701,7 @@ def _record_native_failure(error, value):
     while frame is not None:
         local = frame.f_locals
         target = local.get("frame")
-        if frame.f_code.co_filename.endswith("/ldr/tracer.py") and hasattr(target, "f_code"):
+        if frame.f_code.co_filename.replace("\\", "/").endswith("/ldr/tracer.py") and hasattr(target, "f_code"):
             function = target.f_code.co_qualname
             name = local.get("name")
             role = "return" if "return_value" in local else "receiver" if name in ("self", "cls") else "argument"

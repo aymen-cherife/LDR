@@ -106,6 +106,18 @@ def test_no_failure_has_zero_count(monkeypatch):
     assert fp.native_failures() == {'total': 0, 'entries': []}
 
 
+def test_failure_context_recognizes_windows_tracer_path(monkeypatch):
+    import sys
+    monkeypatch.setattr(fp, '_native_failure_counts', {})
+    namespace = {'fp': fp}
+    exec(compile('def capture(frame, name):\n fp._record_native_failure(ValueError("injected"), 1)\n',
+                 r'C:\checkout\ldr\tracer.py', 'exec'), namespace)
+    namespace['capture'](sys._getframe(), 'value')
+    entry = fp.native_failures()['entries'][0]
+    assert entry['function'] == test_failure_context_recognizes_windows_tracer_path.__qualname__
+    assert entry['role'] == 'argument'
+
+
 def test_success_path_does_not_copy_caches(monkeypatch):
     class NoCopy(dict):
         def copy(self): raise AssertionError('success copied a cache')
