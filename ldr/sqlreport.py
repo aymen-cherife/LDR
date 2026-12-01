@@ -31,7 +31,7 @@ def _table(connection, run_id: str) -> str:
 def _open(store):
     if getattr(store, "remote", False):
         store.sync()  # wait until the parent has written everything that was sent
-    return closing(store._connect())
+    return store._connect()
 
 
 def identity(function: str) -> str:

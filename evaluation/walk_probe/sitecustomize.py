@@ -144,7 +144,7 @@ if OUT:
             flush()
 
     frames = {}  # id(frame) -> walk numbers of the call in progress
-    sent = tr.Recorder._send_sizes
+    sent = tr.Recorder._take_sizes
 
     def noted_calls(self, frame, phase, name):
         before = state["n"]
@@ -157,12 +157,16 @@ if OUT:
             if phase == "exit":
                 frames[id(frame)] = (current[0], True)
 
-    def sent_calls(self, frame, frame_id):
-        sent(self, frame, frame_id)
+    def sent_calls(self, frame):
+        result = sent(self, frame)
+        frame_id = self.call_stream.frame_address(frame)
+        if type(frame_id) is int:
+            frame_id = self._addresses[frame_id]
         current = frames.pop(id(frame), None)
         if current:
             state["rows"].append(["call", frame_id, current[0]])
+        return result
 
     tr.Recorder._note_walk = noted_calls
-    tr.Recorder._send_sizes = sent_calls
+    tr.Recorder._take_sizes = sent_calls
     atexit.register(flush)

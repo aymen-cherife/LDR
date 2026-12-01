@@ -41,9 +41,9 @@ def ldr(project, *args):
 
 def rows(project):
     with closing(sqlite3.connect(project / ".ldr" / "traces.sqlite3")) as connection:
-        return connection.execute(
-            "SELECT address, phase, role, name, type, nodes FROM value_sizes"
-        ).fetchall()
+        from ldr.sqlite_store import value_size_rows
+        run_id = connection.execute("SELECT id FROM runs ORDER BY started_ns DESC LIMIT 1").fetchone()[0]
+        return [row[1:] for row in value_size_rows(connection, run_id)]
 
 
 def test_a_walk_leaves_its_type_and_node_count_in_the_stats():

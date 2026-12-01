@@ -14,6 +14,8 @@ Before any read the child waits for the writer, then opens SQLite read-only.
 
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
+
 import json
 import marshal
 import os
@@ -201,6 +203,14 @@ class Sink:
                 run.recording_failure = failure
 
     def close(self, exit_code: int, timeout: float = 30.0) -> str | None:
+        """Finish requests and close every run's writer, including error paths."""
+        try:
+            return self._finish_runs(exit_code, timeout)
+        finally:
+            for run in self.runs.values():
+                run.store.close()
+
+    def _finish_runs(self, exit_code, timeout):
         """Finish writing after the child ended. Returns a message when it died."""
         for thread in list(self.threads):
             thread.join(timeout)
@@ -386,10 +396,12 @@ class RemoteStore(TraceStore):
 
     close = sync
 
+    @contextmanager
     def _connect(self, *, allow_mode_change=False):
-        return sqlite3.connect(
+        with closing(sqlite3.connect(
             Path(self.path).as_uri() + "?mode=ro", uri=True, timeout=self.busy_timeout
-        )
+        )) as connection:
+            yield connection
 
     def comparison_snapshot(self, run_id=None, roots=None, node_ids=None, replicated=False):
         return self._send(("reference", run_id, roots, node_ids, replicated), acknowledge=True)

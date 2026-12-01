@@ -6,12 +6,14 @@ import os
 import shutil
 import sqlite3
 import tomllib
-from contextlib import closing
+from contextlib import closing, contextmanager
 from hashlib import sha256
 from itertools import islice
+from threading import RLock
 from pathlib import Path
 from time import monotonic, sleep, time_ns
 from uuid import uuid4
+from weakref import WeakKeyDictionary, finalize
 
 from . import previous
 from .fingerprint import DEFAULT_WALK_CEILING, SIGNATURE_VERSION, is_digest
@@ -19,6 +21,18 @@ from .node import Node, capture_error
 
 DEFAULT_BATCH_SIZE = 1000
 DEFAULT_BUSY_TIMEOUT = 30
+# Writer handles are process ownership, not state of a recorded LDR object.
+# Weak keys avoid retaining stores after a caller has closed/dropped them.
+_writers = WeakKeyDictionary()
+_writers_lock = RLock()
+
+
+def _close_writer(state):
+    with state[0]:
+        if state[1] is not None:
+            state[1].close()
+            state[1] = None
+
 # Phase 2 rule 2. Placeholders, TO MEASURE: detail for the first N calls of each
 # function, and (on demand, later) the last K.
 DEFAULT_FIRST_CALLS = 8
@@ -64,9 +78,10 @@ CREATE INDEX IF NOT EXISTS call_lookup_fp ON call_lookup(run_id, fp);
 CREATE INDEX IF NOT EXISTS call_records_frame ON call_records(run_id, frame_id);
 -- Records arrive here without indexes and move to the tables above once per run.
 -- The size of every value the fingerprint walk read: its type, its role in the call
--- (receiver, argument or return), the call's address and the nodes walked.
+-- (receiver, argument or return), its call key and the nodes walked. The
+-- address is joined from call_records (or call_records_stage before finalization).
 CREATE TABLE IF NOT EXISTS value_sizes (
-    run_id TEXT NOT NULL, worker TEXT NOT NULL, address TEXT NOT NULL,
+    run_id TEXT NOT NULL, worker TEXT NOT NULL, ordinal INTEGER NOT NULL,
     phase TEXT NOT NULL, role TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL,
     nodes INTEGER NOT NULL
 );
@@ -170,7 +185,51 @@ def _journal_mode():
         return "wal"
     if version[:2] == (3, 44) and version[2] >= 6:
         return "wal"
-    return "delete"
+    return "truncate"
+
+
+def _upgrade_value_sizes(connection):
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(value_sizes)")}
+    if "address" not in columns:
+        return
+    # Keep legacy evidence verbatim; previous-run comparison uses call_records
+    # and therefore needs no conversion or read on the recording hot path.
+    with connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("ALTER TABLE value_sizes RENAME TO value_sizes_legacy")
+        connection.execute("""CREATE TABLE value_sizes (
+            run_id TEXT NOT NULL, worker TEXT NOT NULL, ordinal INTEGER NOT NULL,
+            phase TEXT NOT NULL, role TEXT NOT NULL, name TEXT NOT NULL,
+            type TEXT NOT NULL, nodes INTEGER NOT NULL)""")
+
+
+def value_size_rows(connection, run_id):
+    """Return canonical address-based evidence from either size representation."""
+    tables = {row[0] for row in connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    rows = []
+    if "value_sizes" in tables:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(value_sizes)")}
+        if "address" in columns:
+            rows.extend(connection.execute(
+                "SELECT worker,address,phase,role,name,type,nodes FROM value_sizes WHERE run_id=?",
+                (run_id,)))
+        else:
+            records = "SELECT run_id,worker,ordinal,frame_id FROM call_records"
+            if "call_records_stage" in tables:
+                records += " UNION ALL SELECT run_id,worker,ordinal,frame_id FROM call_records_stage"
+            rows.extend(connection.execute(
+                "SELECT s.worker,r.frame_id,s.phase,s.role,s.name,s.type,s.nodes "
+                f"FROM value_sizes s LEFT JOIN ({records}) r "
+                "ON (s.run_id,s.worker,s.ordinal)=(r.run_id,r.worker,r.ordinal) WHERE s.run_id=?",
+                (run_id,)))
+    if "value_sizes_legacy" in tables:
+        rows.extend(connection.execute(
+            "SELECT worker,address,phase,role,name,type,nodes FROM value_sizes_legacy WHERE run_id=?",
+            (run_id,)))
+    if any(row[1] is None for row in rows):
+        raise sqlite3.IntegrityError("a value_sizes key has no matching call record")
+    return sorted(rows)
 
 
 def _json(value):
@@ -267,6 +326,11 @@ class TraceStore:
         self.reference_roots = reference_roots
         # Nodes a value may need before it is sketched instead of walked (None: no ceiling).
         self.walk_ceiling = walk_ceiling
+        if not getattr(self, "remote", False):
+            state = [RLock(), None]
+            with _writers_lock:
+                _writers[self] = state
+            finalize(self, _close_writer, state)
 
     @classmethod
     def start(
@@ -305,7 +369,7 @@ class TraceStore:
             last_calls,
             walk_ceiling=walk_ceiling,
         )
-        with closing(store._connect(allow_mode_change=True)) as connection:
+        with store._connect(allow_mode_change=True) as connection:
             # Two invocations can race to set the journal mode on a new database.
             required_mode = _journal_mode()
             # Pages freed by deleting old runs can be given back to the file. This only
@@ -329,6 +393,9 @@ class TraceStore:
                     ):
                         raise
                     sleep(0.01)
+            if required_mode == "wal":
+                connection.execute("PRAGMA synchronous = NORMAL")
+            _upgrade_value_sizes(connection)
             connection.executescript(SCHEMA)
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
@@ -344,7 +411,7 @@ class TraceStore:
 
     def append_stream(self, worker, rows, fingerprints=(), sizes=()):
         """Commit one batch of fingerprints and all selected detail."""
-        with closing(self._connect()) as connection, connection:
+        with self._connect() as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             self._append_fingerprints(connection, worker, fingerprints)
             connection.executemany(
@@ -381,7 +448,7 @@ class TraceStore:
     def comparison_snapshot(self, run_id=None, roots=None, node_ids=None, replicated=False):
         """The writer fixes the reference and serves the same snapshot to every worker."""
         if not self._reference_selected:
-            with closing(self._connect()) as connection:
+            with self._connect() as connection:
                 if node_ids is not None:
                     run_id, roots = previous.run_for_tests(
                         connection, self.run_id, node_ids, replicated=replicated
@@ -408,7 +475,7 @@ class TraceStore:
             return None
         tests = set()
         if self._comparison.tests is not None:
-            with closing(self._connect()) as connection:
+            with self._connect() as connection:
                 tests = previous.tests_of(connection, self.run_id)
         result, missing = self._comparison.result(files, tests, stopped)
         if not stopped:
@@ -446,7 +513,7 @@ class TraceStore:
         Inserting in key order into an indexed table is much cheaper than
         keeping the indexes current on every batch while the program runs.
         """
-        with closing(self._connect()) as connection, connection:
+        with self._connect() as connection, connection:
             # The two sorts and the index pages stay in memory instead of temporary files.
             connection.execute("PRAGMA temp_store = MEMORY")
             connection.execute("PRAGMA cache_size = -131072")
@@ -465,7 +532,7 @@ class TraceStore:
             connection.execute("DELETE FROM call_lookup_stage WHERE run_id = ?", (self.run_id,))
 
     def deep_totals(self):
-        with closing(self._connect()) as connection:
+        with self._connect() as connection:
             stored, retained = connection.execute(
                 "SELECT count(*), coalesce(sum(retained), 0) FROM stream_deep_frames WHERE run_id = ?",
                 (self.run_id,),
@@ -476,7 +543,7 @@ class TraceStore:
         return {"frames": stored, "retained": retained, "bytes": size}
 
     def append_boundaries(self, worker, rows):
-        with closing(self._connect()) as connection, connection:
+        with self._connect() as connection, connection:
             connection.executemany(
                 "INSERT INTO stream_boundaries VALUES (?, ?, ?, ?)",
                 [(self.run_id, worker, ordinal, payload) for ordinal, payload in rows],
@@ -484,7 +551,7 @@ class TraceStore:
         return len(rows)
 
     def boundary_bytes_used(self):
-        with closing(self._connect()) as connection:
+        with self._connect() as connection:
             (used,) = connection.execute(
                 "SELECT COALESCE(SUM(length(payload)), 0) FROM stream_boundaries WHERE run_id = ?", (self.run_id,)
             ).fetchone()
@@ -525,7 +592,7 @@ class TraceStore:
             ]
 
     def save_environment(self, record):
-        with closing(self._connect()) as connection, connection:
+        with self._connect() as connection, connection:
             connection.execute(
                 "INSERT OR REPLACE INTO run_environment VALUES (?, ?)",
                 (self.run_id, _json(record)),
@@ -533,7 +600,7 @@ class TraceStore:
 
     def save_tests(self, worker, rows):
         """(position, node id, random state) for each test that started, in start order."""
-        with closing(self._connect()) as connection, connection:
+        with self._connect() as connection, connection:
             connection.executemany(
                 "INSERT OR REPLACE INTO run_tests VALUES (?, ?, ?, ?, ?)",
                 [(self.run_id, worker, position, node, state) for position, node, state in rows],
@@ -541,7 +608,7 @@ class TraceStore:
 
     def load_tests(self, run_id):
         """[(worker, position, node id, random state)], by worker then position."""
-        with closing(self._connect()) as connection:
+        with self._connect() as connection:
             return connection.execute(
                 "SELECT worker, position, node_id, random_state FROM run_tests "
                 "WHERE run_id = ? ORDER BY worker, position",
@@ -549,13 +616,13 @@ class TraceStore:
             ).fetchall()
 
     def save_rng(self, name, payload):
-        with closing(self._connect()) as connection, connection:
+        with self._connect() as connection, connection:
             connection.execute(
                 "INSERT OR REPLACE INTO run_rng VALUES (?, ?, ?)", (self.run_id, name, payload)
             )
 
     def list_rng(self, run_id):
-        with closing(self._connect()) as connection:
+        with self._connect() as connection:
             return [
                 name for (name,) in connection.execute(
                     "SELECT name FROM run_rng WHERE run_id = ? ORDER BY name", (run_id,)
@@ -563,21 +630,21 @@ class TraceStore:
             ]
 
     def load_rng(self, run_id, name):
-        with closing(self._connect()) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 "SELECT payload FROM run_rng WHERE run_id = ? AND name = ?", (run_id, name)
             ).fetchone()
         return row[0] if row else None
 
     def save_section(self, name, text):
-        with closing(self._connect()) as connection, connection:
+        with self._connect() as connection, connection:
             connection.execute(
                 "INSERT OR REPLACE INTO run_sections VALUES (?, ?, ?)", (self.run_id, name, text)
             )
 
     def load_section(self, run_id, name):
         """One stored part of a run's result (see save_section), or None."""
-        with closing(self._connect()) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 "SELECT payload FROM run_sections WHERE run_id = ? AND name = ?", (run_id, name)
             ).fetchone()
@@ -599,7 +666,7 @@ class TraceStore:
 
     def load_environment(self, run_id):
         """One run's environment record, or None when it was not saved."""
-        with closing(self._connect()) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 "SELECT payload FROM run_environment WHERE run_id = ?", (run_id,)
             ).fetchone()
@@ -683,7 +750,7 @@ class TraceStore:
             }
 
     def frame_values(self, run_id, frame_id):
-        with closing(self._connect()) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 "SELECT worker, ordinal, payload FROM stream_calls WHERE run_id = ? AND frame_id = ? LIMIT 1",
                 (run_id, frame_id),
@@ -702,7 +769,7 @@ class TraceStore:
             return values
 
     def value_bytes_used(self):
-        with closing(self._connect()) as connection:
+        with self._connect() as connection:
             (used,) = connection.execute(
                 "SELECT COALESCE(SUM(length(payload)), 0) FROM stream_values WHERE run_id = ?",
                 (self.run_id,),
@@ -710,14 +777,14 @@ class TraceStore:
         return used
 
     def finish_stream(self, worker, summary):
-        with closing(self._connect()) as connection, connection:
+        with self._connect() as connection, connection:
             connection.execute(
                 "INSERT INTO stream_summary VALUES (?, ?, ?)",
                 (self.run_id, worker, _json(summary)),
             )
 
     def read_stream(self, run_id):
-        with closing(self._connect()) as connection:
+        with self._connect() as connection:
             return [
                 json.loads(row[0])
                 for row in connection.execute(
@@ -726,28 +793,39 @@ class TraceStore:
                 )
             ]
 
+    @contextmanager
     def _connect(self, *, allow_mode_change=False):
-        connection = sqlite3.connect(
-            Path(self.path).as_uri() + "?mode=rw", uri=True, timeout=self.busy_timeout
-        )
-        connection.execute("PRAGMA foreign_keys = ON")
-        if (
-            not allow_mode_change
-            and _journal_mode() != "wal"
-            and connection.execute("PRAGMA journal_mode").fetchone() == ("wal",)
-        ):
-            connection.close()
-            raise sqlite3.OperationalError(
-                "this SQLite runtime cannot safely write the WAL database"
-            )
-        return connection
+        # A run's requests can move between sink threads. Its connection moves
+        # with them under this lock; transaction boundaries stay with callers.
+        with _writers_lock:
+            state = _writers[self]
+        with state[0]:
+            if state[1] is None:
+                connection = sqlite3.connect(
+                    Path(self.path).as_uri() + "?mode=rw", uri=True,
+                    timeout=self.busy_timeout, check_same_thread=False,
+                )
+                try:
+                    connection.execute("PRAGMA foreign_keys = ON")
+                    mode = connection.execute("PRAGMA journal_mode").fetchone()[0]
+                    if not allow_mode_change and mode == "wal" and _journal_mode() != "wal":
+                        raise sqlite3.OperationalError(
+                            "this SQLite runtime cannot safely write the WAL database"
+                        )
+                    if mode == "wal" and _journal_mode() == "wal":
+                        connection.execute("PRAGMA synchronous = NORMAL")
+                except BaseException:
+                    connection.close()
+                    raise
+                state[1] = connection
+            yield state[1]
 
     def save_worker(self, worker, roots, summary):
         self.save_worker_rows(worker, _call_rows(roots), summary)
 
     def save_worker_rows(self, worker, rows, summary):
         rows = iter(rows)
-        with closing(self._connect()) as connection:
+        with self._connect() as connection:
             with connection:
                 connection.execute(
                     "INSERT INTO workers VALUES (?, ?, NULL)", (self.run_id, worker)
@@ -775,7 +853,7 @@ class TraceStore:
                 )
 
     def load_worker(self, worker):
-        with closing(self._connect()) as connection:
+        with self._connect() as connection:
             row = connection.execute(
                 "SELECT summary FROM workers WHERE run_id = ? AND name = ?",
                 (self.run_id, worker),
@@ -805,10 +883,14 @@ class TraceStore:
         }
 
     def close(self):
-        """Nothing to wait for: this store writes directly."""
+        """Release the writer after all requests and finalization have ended."""
+        with _writers_lock:
+            state = _writers.get(self)
+        if state is not None:
+            _close_writer(state)
 
     def finish(self, status, *, build=True):
-        with closing(self._connect()) as connection, connection:
+        with self._connect() as connection, connection:
             connection.execute(
                 "UPDATE runs SET status = ? WHERE id = ?", (_json(status), self.run_id)
             )

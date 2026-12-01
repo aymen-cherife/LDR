@@ -387,7 +387,7 @@ def _find_previous(store) -> None:
     from contextlib import closing
 
     try:
-        with closing(store._connect()) as connection:
+        with store._connect() as connection:
             store.reference_run, store.reference_roots = previous.script_run(connection, store.run_id), None
     except (OSError, sqlite3.Error):
         store.reference_run = store.reference_roots = None
@@ -405,7 +405,7 @@ def _previous_context(store, previous_id, status, environment, warnings):
     from contextlib import closing
 
     try:
-        with closing(store._connect()) as connection:
+        with store._connect() as connection:
             row = connection.execute("SELECT status FROM runs WHERE id = ?", (previous_id,)).fetchone()
         before = json.loads(row[0]) if row and row[0] else {}
     except (OSError, sqlite3.Error, ValueError):
@@ -1525,7 +1525,7 @@ def main(argv=None) -> int:
             if not status.get("reference"):
                 try:
                     from contextlib import closing
-                    with closing(store._connect()) as connection:
+                    with store._connect() as connection:
                         if rerun_plan is not None:
                             mismatch = previous.incompatible_reference(connection, store.run_id, rerun_plan["source_run"])
                         else:

@@ -274,7 +274,7 @@ _TABLES = (
     "call_records_stage", "call_lookup_stage", "stream_summary", "stream_value_budget",
     "stream_values", "stream_deep_budget", "stream_deep_frames", "stream_deep_steps",
     "stream_boundary_budget", "stream_boundaries", "run_environment", "run_tests", "run_rng",
-    "run_sections", "value_sizes",
+    "run_sections", "value_sizes", "value_sizes_legacy",
 )
 
 
@@ -319,10 +319,13 @@ def prune(directory: str, keep: int = KEEP_RUNS) -> list[str]:
         found = [run_id for run_id in doomed(connection, keep) if run_id not in live]
         if not found:
             return []
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         with connection:
             for chunk in (found[i:i + 200] for i in range(0, len(found), 200)):
                 marks = ",".join("?" * len(chunk))
                 for table in _TABLES:
+                    if table not in tables:
+                        continue
                     connection.execute(f"DELETE FROM {table} WHERE run_id IN ({marks})", chunk)
                 connection.execute(f"DELETE FROM runs WHERE id IN ({marks})", chunk)
         shrink(connection)

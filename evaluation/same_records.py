@@ -296,7 +296,11 @@ def raw_tables(directory):
         run, = connection.execute("SELECT id FROM runs ORDER BY started_ns DESC LIMIT 1").fetchone()
         result = {}
         for table, (columns, order) in TABLES.items():
-            rows = connection.execute(f"SELECT {columns} FROM {table} WHERE run_id = ? ORDER BY {order}", (run,))
+            if table == 'value_sizes':
+                from ldr.sqlite_store import value_size_rows
+                rows = value_size_rows(connection, run)
+            else:
+                rows = connection.execute(f"SELECT {columns} FROM {table} WHERE run_id = ? ORDER BY {order}", (run,))
             result[table] = {
                 "columns": [name.strip() for name in columns.split(",")],
                 "rows": [[{"blob_hex": cell.hex()} if isinstance(cell, bytes) else cell for cell in row] for row in rows],

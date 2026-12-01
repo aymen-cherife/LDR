@@ -130,10 +130,10 @@ class CallStream:
     def keeping_details(self):
         return not (self.write_failed or (self.boundaries and self.boundaries.write_failed))
 
-    def add_sizes(self, frame_id, rows):
+    def add_sizes(self, ordinal, rows):
         """The sizes of the values one call walked. The flusher thread sends and clears the list."""
         with self.lock:
-            self.sizes.extend((frame_id, *row) for row in rows)
+            self.sizes.extend((ordinal, *row) for row in rows)
 
     def add_cost(self, function, nodes):
         """Charge fingerprint work (nodes walked) to a function."""
@@ -249,6 +249,7 @@ class CallStream:
         return_value=None,
         shape=None,
         input_changes=None,
+        *, sizes=(),
     ):
         with self.lock:
             # Pending and in-flight calls share the existing one-batch allowance.
@@ -282,6 +283,8 @@ class CallStream:
                 (ordinal, frame_id, parent, function, error_type, parts,
                  None if comparable else "uncomparable", signature, state)
             )
+            if sizes:
+                self.add_sizes(ordinal, sizes)
             mutated = [name for name, token in inputs.items() if exit_inputs.get(name) != token]
             reasons = []
             if detail in ("first call", "deep"):

@@ -58,7 +58,15 @@ busy_timeout = 30 # seconds
 
 `batch_size` is the number of captured calls per transaction. `busy_timeout`
 is how long a writer can wait for a lock. The database uses WAL on SQLite
-releases with the WAL-reset fix and rollback journaling on earlier releases.
+releases with the WAL-reset fix (3.51.3+, 3.50.7+ on the 3.50 branch,
+and 3.44.6+ on the 3.44 branch), with synchronous=NORMAL. Other SQLite
+versions use TRUNCATE journaling with the default synchronization. Each run
+keeps one serialized writer connection until the sink finishes, then closes it.
+
+Value-size evidence is keyed by (worker, ordinal) and resolves the call address
+through its call record. Old address-based rows remain verbatim in a legacy
+table; developer exports read both representations. Previous-run comparison
+still reads call signatures, so an older size schema does not reset comparison.
 
 The recording thread hands completed batches to its sending thread. Pending
 and in-flight calls share one `batch_size` allowance; recording waits for an

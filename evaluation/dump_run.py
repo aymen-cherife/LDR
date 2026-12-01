@@ -124,7 +124,12 @@ def dump(directory, *, include_records=False, include_verdicts=False):
             count = 0
             records = []
             query = f"SELECT {columns} FROM {table} WHERE run_id = ? ORDER BY {order}"
-            for row in connection.execute(query, (run,)):
+            if table == "value_sizes":
+                from ldr.sqlite_store import value_size_rows
+                rows = value_size_rows(connection, run)
+            else:
+                rows = connection.execute(query, (run,))
+            for row in rows:
                 normalized = [normal(cell) for cell in row]
                 digest.update("\x1f".join(normalized).encode())
                 digest.update(b"\x1e")

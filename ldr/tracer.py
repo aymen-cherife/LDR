@@ -330,10 +330,9 @@ class Recorder:
             (phase, role, name or "", type_label(STATS.walked_type), STATS.walked)
         )
 
-    def _send_sizes(self, frame, frame_id: str) -> None:
-        rows = self._size_rows.pop(id(frame), None)
-        if rows and self.call_stream is not None:
-            self.call_stream.add_sizes(frame_id, rows)
+    def _take_sizes(self, frame):
+        """Move all walk rows into the call's atomic completed batch."""
+        return self._size_rows.pop(id(frame), ())
 
     def _caller_receiver(self, frame):
         """The receiver of the nearest recorded call that is running this one, or None."""
@@ -885,7 +884,6 @@ class Recorder:
         if self.call_stream is not None:
             with self._no_ceiling(code):
                 exit_fps = self._argument_fingerprints(code, frame)
-            self._send_sizes(frame, frame_id)
             self.call_stream.close(
                 frame,
                 frame_id,
@@ -897,6 +895,7 @@ class Recorder:
                 return_value,
                 shape_of(return_value) if error is None else None,
                 changes,
+                sizes=self._take_sizes(frame),
             )
 
         if isinstance(entry, _Shadow):
