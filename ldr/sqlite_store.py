@@ -188,6 +188,27 @@ def _journal_mode():
     return "truncate"
 
 
+def prepare_writer(connection, *, allow_mode_change=False, busy_timeout=DEFAULT_BUSY_TIMEOUT):
+    """Install the policy on each writer before it can create a rollback journal."""
+    required = _journal_mode()
+    current = connection.execute("PRAGMA journal_mode").fetchone()[0]
+    if not allow_mode_change and current == "wal" and required != "wal":
+        raise sqlite3.OperationalError("this SQLite runtime cannot safely write the WAL database")
+    # Preserve the existing startup lock retry and its configured busy timeout.
+    deadline = monotonic() + busy_timeout
+    while True:
+        try:
+            if connection.execute(f"PRAGMA journal_mode = {required}").fetchone() != (required,):
+                raise RuntimeError(f"SQLite could not enable {required} journal mode")
+            break
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY or monotonic() >= deadline:
+                raise
+            sleep(0.01)
+    if required == "wal":
+        connection.execute("PRAGMA synchronous = NORMAL")
+
+
 def _upgrade_value_sizes(connection):
     columns = {row[1] for row in connection.execute("PRAGMA table_info(value_sizes)")}
     if "address" not in columns:
@@ -370,31 +391,15 @@ class TraceStore:
             walk_ceiling=walk_ceiling,
         )
         with store._connect(allow_mode_change=True) as connection:
-            # Two invocations can race to set the journal mode on a new database.
-            required_mode = _journal_mode()
-            # Pages freed by deleting old runs can be given back to the file. This only
-            # takes effect on a new database; an older one is converted by prune.
+            # Journal policy is installed before the first possible write.
+            # TRUNCATE is connection-local, unlike WAL.
+            empty = not connection.execute("SELECT name FROM sqlite_master").fetchall()
             connection.execute("PRAGMA auto_vacuum = INCREMENTAL")
-            deadline = monotonic() + busy_timeout
-            while True:
-                try:
-                    mode = connection.execute(
-                        f"PRAGMA journal_mode = {required_mode}"
-                    ).fetchone()
-                    if mode != (required_mode,):
-                        raise RuntimeError(
-                            f"SQLite could not enable {required_mode} journal mode"
-                        )
-                    break
-                except sqlite3.OperationalError as exc:
-                    if (
-                        exc.sqlite_errorcode != sqlite3.SQLITE_BUSY
-                        or monotonic() >= deadline
-                    ):
-                        raise
-                    sleep(0.01)
-            if required_mode == "wal":
-                connection.execute("PRAGMA synchronous = NORMAL")
+            # Selecting WAL can create the header before auto_vacuum is set.
+            # Apply the setting only to this still-empty database; old stores
+            # retain their existing conversion during retention maintenance.
+            if empty and connection.execute("PRAGMA auto_vacuum").fetchone() != (2,):
+                connection.execute("VACUUM")
             _upgrade_value_sizes(connection)
             connection.executescript(SCHEMA)
             with connection:
@@ -807,13 +812,8 @@ class TraceStore:
                 )
                 try:
                     connection.execute("PRAGMA foreign_keys = ON")
-                    mode = connection.execute("PRAGMA journal_mode").fetchone()[0]
-                    if not allow_mode_change and mode == "wal" and _journal_mode() != "wal":
-                        raise sqlite3.OperationalError(
-                            "this SQLite runtime cannot safely write the WAL database"
-                        )
-                    if mode == "wal" and _journal_mode() == "wal":
-                        connection.execute("PRAGMA synchronous = NORMAL")
+                    prepare_writer(connection, allow_mode_change=allow_mode_change,
+                                   busy_timeout=self.busy_timeout)
                 except BaseException:
                     connection.close()
                     raise

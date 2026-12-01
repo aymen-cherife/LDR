@@ -348,6 +348,8 @@ def _mark(ldr_dir: str, run_id: str | None, matched: bool) -> None:
         return
     try:
         with closing(sqlite3.connect(os.path.join(ldr_dir, "traces.sqlite3"))) as connection, connection:
+            from .sqlite_store import prepare_writer
+            prepare_writer(connection, busy_timeout=5)
             connection.execute(
                 "UPDATE runs SET status = json_set(status, '$.rerun.verified', json(?)) WHERE id = ?",
                 ("true" if matched else "false", run_id),

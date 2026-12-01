@@ -312,6 +312,7 @@ def prune(directory: str, keep: int = KEEP_RUNS) -> list[str]:
     if not path.exists():
         return []
     from .supervisor import read_state
+    from .sqlite_store import prepare_writer
 
     directories = {}
     live = set()
@@ -323,6 +324,7 @@ def prune(directory: str, keep: int = KEEP_RUNS) -> list[str]:
             else:
                 live.add(run_id)
     with closing(sqlite3.connect(path, timeout=30)) as connection:
+        prepare_writer(connection, busy_timeout=30)
         found = [run_id for run_id in doomed(connection, keep) if run_id not in live]
         if not found:
             return []

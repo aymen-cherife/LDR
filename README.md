@@ -247,3 +247,9 @@ not keep waiting merely because that zombie still has a process ID.
 Dead-run cleanup and retention remove evidence from every managed table present
 in the store, including legacy address-based size rows after a P2 migration.
 Fresh stores need no empty legacy table.
+
+The selected journal policy is installed on each writer connection before its
+first write, including startup, maintenance and reopened writers. TRUNCATE is
+connection-local; a new connection must select it again.
+A still-empty store applies incremental auto-vacuum before its schema is
+created; existing stores keep their retention-time conversion.

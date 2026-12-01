@@ -498,6 +498,8 @@ def clean_dead(ldr_dir: str, scan: dict, report: Report, *, rows: bool) -> None:
             pass
     try:
         with closing(sqlite3.connect(database, timeout=2)) as connection:
+            from .sqlite_store import prepare_writer
+            prepare_writer(connection, busy_timeout=2)
             stale = []
             for run_id, _started in unfinished_rows(connection):
                 if run_id in live_ids:

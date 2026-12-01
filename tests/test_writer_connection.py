@@ -204,3 +204,29 @@ def test_cleanup_deletes_every_present_size_representation(tmp_path, legacy):
             assert connection.execute(f'SELECT count(*) FROM {table} WHERE run_id=?', ('dead',)).fetchone() == (0,)
         if legacy:
             assert connection.execute('SELECT run_id FROM value_sizes_legacy').fetchall() == [('keep',)]
+
+
+def test_rollback_journal_is_selected_before_startup_can_write(tmp_path, monkeypatch):
+    original = sqlite3.connect
+    monkeypatch.setattr(sqlite3, 'sqlite_version_info', (3, 51, 2))
+    class Checked(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if sql.upper().startswith('PRAGMA AUTO_VACUUM ='):
+                assert super().execute('PRAGMA journal_mode').fetchone() == ('truncate',)
+            return super().execute(sql, *args, **kwargs)
+    monkeypatch.setattr(sqlite3, 'connect', lambda *a, **kw: original(*a, factory=Checked, **kw))
+    first = start(tmp_path)
+    second = start(tmp_path)
+    first.close()
+    second.close()
+
+
+def test_reopened_writer_keeps_the_rollback_journal_policy(tmp_path, monkeypatch):
+    monkeypatch.setattr(sqlite3, 'sqlite_version_info', (3, 51, 2))
+    store = start(tmp_path)
+    store.close()
+    store.append_stream('main', [])
+    with store._connect() as connection:
+        assert connection.execute('PRAGMA journal_mode').fetchone() == ('truncate',)
+        assert connection.execute('PRAGMA synchronous').fetchone() == (2,)
+    store.close()
