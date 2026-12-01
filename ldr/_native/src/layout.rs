@@ -134,8 +134,12 @@ pub unsafe fn get<P: FnMut()>(
     if (*kind).tp_flags & 512 == 0
         || (!meta_object
             && ((meta != std::ptr::addr_of_mut!(ffi::PyType_Type) && meta != enum_meta)
+                // Compare runtime slots with runtime slots. On Windows an
+                // imported function address may name the import thunk rather
+                // than the CPython DLL's actual GenericGetAttr address.
                 || (*kind).tp_getattro.map(|f| f as usize)
-                    != Some(ffi::PyObject_GenericGetAttr as *const () as usize) && !fixed_tuple))
+                    != (*std::ptr::addr_of_mut!(ffi::PyBaseObject_Type))
+                        .tp_getattro.map(|f| f as usize) && !fixed_tuple))
     {
         return Ok(None);
     }
