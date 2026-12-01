@@ -63,3 +63,27 @@ jobs:
           python -c "import glob,zipfile,pathlib; w=glob.glob('native-wheel/*.whl'); assert len(w)==1; z=zipfile.ZipFile(w[0]); n=[x for x in z.namelist() if pathlib.PurePosixPath(x).name.startswith('_native.') and x.endswith('.so')]; assert len(n)==1,n; (pathlib.Path('ldr') / pathlib.PurePosixPath(n[0]).name).write_bytes(z.read(n[0]))"
       - name: Run all native-dependent tests; fail on any skip
         run: python evaluation/ci_native_gate.py
+
+  native-full-suite:
+    name: Native full suite (ubuntu-latest, ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13']
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install LDR and build tools
+        run: python -m pip install -e ".[test]" hypothesis pytest-xdist maturin
+      - name: Build native module from scratch in release mode
+        run: |
+          rm -rf ldr/_native/target
+          maturin build --manifest-path ldr/_native/Cargo.toml --release --interpreter python --out native-wheel
+          python -c "import glob,zipfile,pathlib; w=glob.glob('native-wheel/*.whl'); assert len(w)==1; z=zipfile.ZipFile(w[0]); n=[x for x in z.namelist() if pathlib.PurePosixPath(x).name.startswith('_native.') and x.endswith('.so')]; assert len(n)==1,n; (pathlib.Path('ldr') / pathlib.PurePosixPath(n[0]).name).write_bytes(z.read(n[0]))"
+      - name: Run full suite with native reader and capture
+        run: python -m pytest -q -ra -p evaluation.ci_native_inventory
+      - name: Reject missing-native skips
+        run: python -c "import json; missing=json.load(open('native-skips.json')); assert not missing,missing"

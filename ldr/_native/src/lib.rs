@@ -1,4 +1,5 @@
-//! Standalone numeric/container core. Not registered as LDR's runtime reader yet.
+//! Native v2 signature reader and stateless per-call signature preparation.
+mod capture;
 mod layout;
 mod policy;
 mod reader;
@@ -133,6 +134,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(watcher_count, module)?)?;
     module.add_function(wrap_pyfunction!(_test_panic, module)?)?;
     module.add_class::<reader::ReaderCore>()?;
+    module.add_function(wrap_pyfunction!(capture::prepare_call, module)?)?;
     module.add_function(wrap_pyfunction!(numeric_walk, module)?)?;
     module.add_function(wrap_pyfunction!(unicode::unicode_payload, module)?)?;
     Ok(())

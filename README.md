@@ -81,6 +81,17 @@ event and loss with its count, plus the total. A nonzero total adds one line
 to the short output pointing to that list. Program control-flow exceptions
 (`KeyboardInterrupt` and `SystemExit`) still propagate.
 
+On CPython 3.12/3.13 GIL builds, the optional native module also prepares call
+parts, comparison/redaction metadata and the outer call signature. Argument
+collection, value policies, detail/state capture and storage stay in Python.
+A separate load-time self-check enables this path; other builds or a failed
+check use Python capture. `capture_reader` and `capture_versions` in the run
+result and `check_machine` disclose the selected capture implementation.
+A native capture exception or panic discards its uncommitted local result and
+uses Python for that call. `status.native_capture_failures` keeps the total
+and every distinct exception, message and function with its count. A nonzero
+total adds one short output line pointing to the full list.
+
 Set `capture_lines = true` in the same table to store an `executed_lines` list
 in first-visit order for retained calls. A line appears once per call.
 See the [line capture audit](evaluation/README.md#line-budget-audit) for

@@ -871,7 +871,8 @@ def _write_result(
     text_path = os.path.join(ldr_dir, f"{name}.txt")
     json_path = os.path.join(ldr_dir, f"{name}.json")
     from .native_bridge import reader_metadata
-    payload = {**payload, **reader_metadata()}
+    from .call_capture import capture_metadata
+    payload = {**payload, **reader_metadata(), **capture_metadata()}
     short, sections = summarize(payload)
     if sections:
         stored = False
@@ -1444,6 +1445,16 @@ def main(argv=None) -> int:
                 "entries": [dict(zip(("exception", "message", "function", "event", "loss"), key), count=count)
                             for key, count in callback_failures.items()],
             }
+            capture_failures = {}
+            for summary in stream_summaries:
+                for entry in summary.get("native_capture_failures", {}).get("entries", []):
+                    key = tuple(entry[name] for name in ("exception", "message", "function"))
+                    capture_failures[key] = capture_failures.get(key, 0) + entry["count"]
+            status["native_capture_failures"] = {
+                "total": sum(capture_failures.values()),
+                "entries": [dict(zip(("exception", "message", "function"), key), count=count)
+                            for key, count in capture_failures.items()],
+            }
             too_large = _too_large(store, stream_summaries)
             if too_large:
                 status["too_large"] = too_large
@@ -1578,6 +1589,9 @@ def main(argv=None) -> int:
             redaction_note += (f"CALLBACK CAPTURE: {status['callback_failures']['total']} failure(s); "
                                "remaining capture for affected calls was lost. "
                                "Full list: .ldr/last.json status.callback_failures.\n")
+        if status.get("native_capture_failures", {}).get("total", 0):
+            redaction_note += (f"NATIVE CAPTURE: {status['native_capture_failures']['total']} call(s) failed; "
+                               "Python capture was used. Full list: .ldr/last.json status.native_capture_failures.\n")
         if status.get("native_failures", {}).get("total", 0):
             redaction_note += (f"NATIVE READER: {status['native_failures']['total']} value(s) failed; "
                                "Python was used. Full list: .ldr/last.json status.native_failures.\n")

@@ -8,6 +8,7 @@ from hashlib import blake2b
 from time import perf_counter
 from threading import RLock
 
+from . import call_capture
 from .boundary import BoundaryStream
 from .deep import Timeline
 from .fingerprint import PARTIAL_MARK, REDACTED, SKETCH_MARK, SKETCH_TYPES, STATS, is_digest, native_failures
@@ -28,6 +29,24 @@ def call_signature(parts, error):
     if error:
         pieces.insert(0, error)
     return blake2b("".join(pieces).encode("utf-8", "surrogatepass"), digest_size=8).digest()
+
+
+def _prepare_call_python(inputs, exit_inputs, output, error):
+    """Reference for per-call metadata; the signature bytes remain unchanged."""
+    tokens = [*inputs.values(), *exit_inputs.values()]
+    if error is None:
+        tokens.append(output)
+    comparable = all(is_digest(token) and not token.endswith((PARTIAL_MARK, SKETCH_MARK)) for token in tokens)
+    redacted = sum(token == "redacted" for token in inputs.values()) + (output == "redacted")
+    parts = [("in", name, token) for name, token in inputs.items()]
+    parts.extend(("out", name, token) for name, token in exit_inputs.items() if inputs.get(name) != token)
+    if error is None:
+        parts.append(("ret", "", output))
+    error_type = error.split(":", 1)[0] if error else None
+    return comparable, redacted, parts, error_type, call_signature(parts, error_type)
+
+
+call_capture.configure(_prepare_call_python)
 
 
 # One encoder for every record: json.dumps with non-default options builds a new
@@ -244,12 +263,8 @@ class CallStream:
                 entry
             )
             self.completed += 1
-            tokens = [*inputs.values(), *exit_inputs.values()]
-            if error is None:
-                tokens.append(output)
-            comparable = all(
-                is_digest(token) and not token.endswith((PARTIAL_MARK, SKETCH_MARK))
-                for token in tokens
+            comparable, redacted, parts, error_type, signature = call_capture.prepare(
+                _prepare_call_python, inputs, exit_inputs, output, error, frame
             )
             self.uncomparable += not comparable
             for name, token in (*inputs.items(), *([("return", output)] if error is None else [])):
@@ -260,18 +275,8 @@ class CallStream:
                         self.sketched_examples.append(
                             [frame_id, name, SKETCH_TYPES.get(token, "?"), token]
                         )
-            self.redacted += sum(token == "redacted" for token in inputs.values()) + (output == "redacted")
+            self.redacted += redacted
 
-            parts = [("in", name, token) for name, token in inputs.items()]
-            parts.extend(
-                ("out", name, token)
-                for name, token in exit_inputs.items()
-                if inputs.get(name) != token
-            )
-            if error is None:
-                parts.append(("ret", "", output))
-            error_type = error.split(":", 1)[0] if error else None
-            signature = call_signature(parts, error_type)
             state = self._compare(frame_id, signature, comparable)
             self.pending_fp.append(
                 (ordinal, frame_id, parent, function, error_type, parts,
@@ -459,6 +464,7 @@ class CallStream:
                 "locations": {function: list(place) for function, place in self.locations.items()},
                 "write_failed": self.write_failed,
                 "calls": dict(sorted(self.counts.items(), key=lambda item: (-item[1], item[0]))[:50]),
+                "native_capture_failures": call_capture.failures(),
                 "callback_failures": self._callback_failures() if self._callback_failures else {"total": 0, "entries": []},
                 "fingerprint": {
                     "native_failures": native_failures(),
