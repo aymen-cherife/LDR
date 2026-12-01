@@ -92,6 +92,13 @@ uses Python for that call. `status.native_capture_failures` keeps the total
 and every distinct exception, message and function with its count. A nonzero
 total adds one short output line pointing to the full list.
 
+CI builds the optional module from scratch in portable release mode for
+CPython 3.12 and 3.13 on Linux and Windows. Both run native parity and the
+full suite; Windows native jobs reject every skip. The Python-reader matrix
+continues to cover 3.12, 3.13 and 3.14 on Linux, Windows and macOS. Windows
+Rich fixture walls are directional measurements on shared CI runners, not
+performance gates. This prototype does not publish native wheels.
+
 Set `capture_lines = true` in the same table to store an `executed_lines` list
 in first-visit order for retained calls. A line appears once per call.
 See the [line capture audit](evaluation/README.md#line-budget-audit) for
