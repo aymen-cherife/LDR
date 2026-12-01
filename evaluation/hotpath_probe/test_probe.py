@@ -2,6 +2,7 @@ import os
 from ldr import processes
 import sys
 from pathlib import Path
+import pytest
 
 
 def test_exclusive_nested_timers(monkeypatch):
@@ -57,3 +58,48 @@ def test_machine_check_finishes_before_recording(tmp_path, monkeypatch):
     monkeypatch.setattr(processes, 'Popen', lambda *a, **k: SimpleNamespace())
     runpy.run_path(str(Path(__file__).with_name('run_probe.py')))
     assert completed == ['machine', 'recording']
+
+
+@pytest.mark.parametrize('depth', [1, 2])
+def test_condition_release_is_not_counted_as_lock_hold(tmp_path, depth):
+    import textwrap
+    probe = Path(__file__).with_name('sitecustomize.py').resolve()
+    script = f'''import runpy
+from contextlib import ExitStack
+space=runpy.run_path({str(probe)!r})
+kind=space['TimedLock']
+clock=kind.__init__.__globals__['clock']
+ticks=[0]
+clock.clock=lambda:ticks[0]
+lock=kind()
+with ExitStack() as held:
+ for _ in range({depth}): held.enter_context(lock)
+ ticks[0]+=1
+ state=lock._release_save()
+ ticks[0]+=100
+ lock._acquire_restore(state)
+ ticks[0]+=2
+assert clock.rows['recording.lock.hold'][1]==3,clock.rows
+'''
+    env = dict(os.environ, LDR_RUN_CHILD='1', LDR_HOTPATH_OUT=str(tmp_path),
+               PYTHONPATH=str(probe.parent))
+    result = processes.run([sys.executable, '-c', textwrap.dedent(script)],
+                           env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_supervisor_probe_times_size_inserts_separately(tmp_path):
+    probe = Path(__file__).with_name('sitecustomize.py').resolve()
+    script = f'''import sys,runpy,sqlite3
+sys.orig_argv=['python','-m','ldr.supervisor','--run']
+space=runpy.run_path({str(probe)!r})
+with sqlite3.connect(':memory:') as connection:
+ connection.execute('CREATE TABLE value_sizes (nodes INTEGER)')
+ connection.executemany('INSERT INTO value_sizes VALUES (?)',[(1,),(2,)])
+assert space['clock'].rows['supervisor.insert.value_sizes'][0]==1
+'''
+    env = dict(os.environ, LDR_HOTPATH_OUT=str(tmp_path), PYTHONPATH=str(probe.parent))
+    env.pop('LDR_RUN_CHILD', None)
+    result = processes.run([sys.executable, '-c', script], env=env,
+                           capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

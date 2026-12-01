@@ -120,3 +120,10 @@ These tools measure what the fingerprint walk and the previous-run lookup cost. 
 
 - `overhead.py --only rich-scaled` runs a fixture that has the object types, sizes, roles and call counts of the rich run at 1/100 (`rich_scaled.py`, `rich_scaled_spec.json`). The spec comes from one recorded rich run and the rows of the walk probe; `python evaluation/rich_scaled.py extract ...` rewrites it. The fixture does not copy the work rich does between calls or who calls whom; see the docstring of `rich_scaled.py`.
 - `walk_probe/run_probe.py NAME PREFIX` records one run with a probe on the fingerprint walk (the walked object's identity, digest, node count and time, and what its nodes were made of). `repeated_walks.py PREFIX` counts the walks that read an object an earlier walk had already read, unchanged, and what share of the nodes and time they are.
+
+The hot-path probe excludes `Condition.wait` from lock ownership, including
+reentrant release/restore. It records bound/idle/final-drain waits and batch
+boundary events, without retaining program values. SQLite bulk inserts have
+per-table timers so a representation change can be judged on its own insert
+work. Native call-part preparation has its own containing timer. These are
+developer measurements; callback guards are never wrapped or rewritten.

@@ -12,10 +12,11 @@ if OUT and (PROGRAM or SUPERVISOR):
     import json
     import threading
     from pathlib import Path
-    from time import perf_counter_ns
+    from time import perf_counter_ns, thread_time_ns
     from timers import Exclusive
 
     clock = Exclusive()
+    events = []
     timer_start = perf_counter_ns()
     with clock.measure('_empty_timer'):
         pass
@@ -63,9 +64,11 @@ if OUT and (PROGRAM or SUPERVISOR):
         from ldr.sink import RemoteStore, _Client
         for name in ('_metadata', '_address_key', '_next_address', '_new_node', '_new_shadow',
                      '_attach', '_start_capture', '_arguments', '_argument_fingerprints', '_mutable_argument_evidence',
-                     '_caller_receiver', '_matching_stack', '_close', '_send_sizes',
+                     '_caller_receiver', '_matching_stack', '_close',
                      '_timing_parent', '_finish_timing'):
             wrap(tracer.Recorder, name, 'Recorder.' + name)
+        sizes = '_take_sizes' if hasattr(tracer.Recorder, '_take_sizes') else '_send_sizes'
+        wrap(tracer.Recorder, sizes, 'Recorder._send_sizes')
         for name in ('start', 'close', 'add_sizes', 'note_call', 'frame_address', '_compare', 'flush'):
             wrap(call_stream.CallStream, name, 'CallStream.' + name)
         wrap(native_bridge.Readers, 'capture', 'signature.native')
@@ -73,6 +76,9 @@ if OUT and (PROGRAM or SUPERVISOR):
         wrap(native_bridge.Fallback, 'advance', 'signature.delegated_advance')
         wrap(fingerprint._Walk, 'encode', 'signature.python_walk')
         wrap(fingerprint, '_fingerprint_details', 'signature.walk')
+        if hasattr(call_stream, 'call_capture'):
+            wrap(call_stream.call_capture, 'prepare', 'capture.call_parts')
+        wrap(call_stream.CallStream, '_flush_periodically', 'lifecycle')
         wrap(node._StateObjects, '__init__', 'state.prepass')
         wrap(node, '_state_value', 'state.render')
         original_parts = node._state_parts
@@ -135,7 +141,17 @@ if OUT and (PROGRAM or SUPERVISOR):
                 elif record > largest[0]: heapq.heapreplace(largest, record)
             return result
         call_stream.capture_value = measured_value
-        wrap(RemoteStore, 'append_stream', 'RemoteStore.append_stream')
+        append = RemoteStore.append_stream
+        def append_stream(self, worker, rows, fingerprints=(), sizes=()):
+            start, cpu = perf_counter_ns(), thread_time_ns()
+            events.append({'event':'append_begin', 'at_ns':start, 'role':role(), 'calls':len(fingerprints)})
+            try:
+                with clock.measure(role()+'.RemoteStore.append_stream'):
+                    return append(self, worker, rows, fingerprints, sizes)
+            finally:
+                events.append({'event':'append_end', 'at_ns':perf_counter_ns(), 'role':role(),
+                               'cpu_ns':thread_time_ns()-cpu, 'calls':len(fingerprints)})
+        RemoteStore.append_stream = append_stream
         wrap(_Client, 'send', 'writer.send')
         wrap(_Client, 'request', 'writer.request_overhead')
         batch_bytes = []
@@ -173,12 +189,51 @@ if OUT and (PROGRAM or SUPERVISOR):
                 return self.lock.release()
             def __enter__(self): self.acquire(); return self
             def __exit__(self, *args): self.release()
+            def _release_save(self):
+                site = sys._getframe(1).f_back
+                name = site.f_code.co_name if site is not None else ''
+                kind = 'bound' if name in ('close','flush') else 'idle' if name == '_flush_periodically' else 'finish' if name == 'finish' else 'other'
+                owner = site.f_locals.get('self') if site is not None else None
+                if isinstance(owner, call_stream.CallStream):
+                    events.append({'event':'wait_begin', 'at_ns':perf_counter_ns(), 'role':role(),
+                                   'kind':kind, 'pending':len(owner.pending_fp),
+                                   'inflight':getattr(owner,'_inflight',0), 'batch_size':owner.store.batch_size})
+                timer = clock.measure(role()+'.condition.'+kind)
+                timer.__enter__()
+                try:
+                    return self.lock._release_save(), timer
+                except BaseException:
+                    timer.__exit__(*sys.exc_info())
+                    raise
+            def _acquire_restore(self, state):
+                saved, timer = state
+                try:
+                    return self.lock._acquire_restore(saved)
+                finally:
+                    timer.__exit__(*sys.exc_info())
+                    events.append({'event':'wait_end', 'at_ns':perf_counter_ns(), 'role':role()})
             def __getattr__(self, name): return getattr(self.lock, name)
         call_stream.RLock = TimedLock
+        original_time = call_stream.time
+        class CallStreamTime:
+            def sleep(self, seconds):
+                with clock.measure(role()+'.condition.idle'):
+                    return original_time.sleep(seconds)
+            def __getattr__(self, name): return getattr(original_time, name)
+        call_stream.time = CallStreamTime()
     else:
         import sqlite3
         from ldr.sqlite_store import TraceStore
-        wrap(TraceStore, 'append_stream', 'supervisor.append_stream')
+        append = TraceStore.append_stream
+        def append_stream(self, worker, rows, fingerprints=(), sizes=()):
+            start, cpu = perf_counter_ns(), thread_time_ns()
+            try:
+                with clock.measure('supervisor.append_stream'):
+                    return append(self, worker, rows, fingerprints, sizes)
+            finally:
+                events.append({'event':'append', 'start_ns':start, 'end_ns':perf_counter_ns(),
+                               'cpu_ns':thread_time_ns()-cpu, 'calls':len(fingerprints)})
+        TraceStore.append_stream = append_stream
         connect = sqlite3.connect
         class MeasuredConnection(sqlite3.Connection):
             def execute(self, *args, **kwargs):
@@ -186,7 +241,10 @@ if OUT and (PROGRAM or SUPERVISOR):
                     return super().execute(*args, **kwargs)
             def executemany(self, *args, **kwargs):
                 with clock.measure('supervisor.executemany'):
-                    return super().executemany(*args, **kwargs)
+                    words = args[0].split(None, 3)
+                    table = words[2] if len(words) > 2 and words[:2] == ['INSERT', 'INTO'] else 'other'
+                    with clock.measure('supervisor.insert.'+table):
+                        return super().executemany(*args, **kwargs)
             def __exit__(self, *args):
                 with clock.measure('supervisor.commit_or_rollback'):
                     return super().__exit__(*args)
@@ -199,5 +257,5 @@ if OUT and (PROGRAM or SUPERVISOR):
     def save():
         Path(OUT).mkdir(parents=True, exist_ok=True)
         target = Path(OUT) / (('program' if PROGRAM else 'supervisor') + '-' + str(os.getpid()) + '.json')
-        target.write_text(json.dumps({'rows': clock.rows, 'empty_timer_ns': empty_ns, 'dispatch_pair_ns': dispatch_pair_ns, 'largest_values': sorted(largest, reverse=True), 'batch_bytes': batch_bytes if PROGRAM else []}), encoding='utf8')
+        target.write_text(json.dumps({'rows': clock.rows, 'empty_timer_ns': empty_ns, 'dispatch_pair_ns': dispatch_pair_ns, 'largest_values': sorted(largest, reverse=True), 'batch_bytes': batch_bytes if PROGRAM else [], 'events':events}), encoding='utf8')
     atexit.register(save)
