@@ -74,6 +74,7 @@ impl ReaderCore {
         enum_meta: Py<PyAny>,
         dict_getter: Py<PyAny>,
         fast_min: usize,
+        fold_temp_hints: bool,
     ) -> PyResult<Self> {
         let getter = unsafe {
             if ffi::Py_TYPE(dict_getter.as_ptr()) != std::ptr::addr_of_mut!(ffi::PyGetSetDescr_Type)
@@ -87,7 +88,7 @@ impl ReaderCore {
                 .ok_or_else(|| PyValueError::new_err("missing dictionary getter"))?
         };
         Ok(Self {
-            policy: Policy::new(prefixes, secrets, arguments, patterns)
+            policy: Policy::new(prefixes, secrets, arguments, patterns, fold_temp_hints)
                 .map_err(PyValueError::new_err)?,
             fallback,
             special,

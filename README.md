@@ -98,6 +98,8 @@ full suite; Windows native jobs reject every skip. The Python-reader matrix
 continues to cover 3.12, 3.13 and 3.14 on Linux, Windows and macOS. Windows
 Rich fixture walls are directional measurements on shared CI runners, not
 performance gates. This prototype does not publish native wheels.
+Temporary-path hints follow Python's platform policy, including case-insensitive
+Windows prefixes; Python decides redaction and normalization for those strings.
 
 Set `capture_lines = true` in the same table to store an `executed_lines` list
 in first-visit order for retained calls. A line appears once per call.

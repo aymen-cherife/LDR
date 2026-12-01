@@ -127,6 +127,22 @@ def test_blueprint_string_decisions_stay_with_python():
     assert parity(engine,'plain ASCII')['delegated']==0
 
 
+@pytest.mark.parametrize('bulk', [False, True])
+def test_windows_casefold_temp_hint_uses_python_policy(monkeypatch, bulk):
+    import re
+    root = r'C:\Users\Fixture\Temp'
+    monkeypatch.setattr(fp, '_TMP_PREFIXES', [root])
+    monkeypatch.setattr(fp, '_TMP_FOLD', True)
+    monkeypatch.setattr(fp, '_TMP_HINTS', [root.casefold()])
+    monkeypatch.setattr(fp, '_TMP_MIN', len(root))
+    monkeypatch.setattr(fp, '_TMP_RE', re.compile(
+        re.escape(root) + r'''(?:[\\/][^\s'"]*)?(?=[\s'"]|$)''', re.IGNORECASE))
+    value = root.swapcase() + r'\case'
+    result = parity(reader(), [value] * 40 if bulk else value)
+    assert result['normalized'] == (40 if bulk else 1)
+    assert result['delegated'] == (40 if bulk else 1)
+
+
 @pytest.mark.parametrize('value',[[0]*40,[1.0]*40,[True]*40])
 def test_existing_numeric_coverage_stays_native_in_bulk(value):
     assert parity(reader(),value)['delegated']==0

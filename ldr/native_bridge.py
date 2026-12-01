@@ -79,7 +79,7 @@ class Reader:
             patterns=[('(?i)' if pattern.flags & re.IGNORECASE and not pattern.pattern.startswith('(?i)') else '')+pattern.pattern for _,pattern,_ in redact._SHAPES]
             self.core=self.module.ReaderCore(fp._TMP_PREFIXES,
                 [s.encode('utf8','surrogatepass') for s,_ in redact._environment[0]],
-                [(s.encode('utf8','surrogatepass'),len(s)>=8) for s in redact._argv_secrets[1]],patterns,Fallback(),SPECIAL_TYPES,ENUM_META,DICT_GETTER,fp.FAST_PATH_MIN)
+                [(s.encode('utf8','surrogatepass'),len(s)>=8) for s in redact._argv_secrets[1]],patterns,Fallback(),SPECIAL_TYPES,ENUM_META,DICT_GETTER,fp.FAST_PATH_MIN,fp._TMP_FOLD)
             self.token=token
             self.fast_min=fp.FAST_PATH_MIN
     def walk(self,value,budget=None,partial_ok=True):
@@ -164,6 +164,8 @@ def _self_check(engine):
     cycle=[];cycle.append(cycle)
     values=[managed,slotted,both,collections.namedtuple('Point','x y')(1,2),
             ValueError('bad',17),Kind.ITEM,'é日本','\ud800',cycle]
+    for prefix in fp._TMP_PREFIXES:
+        values.extend((prefix+'/native-check', prefix.swapcase()+'/native-check'))
     stats={name:getattr(fp.STATS,name) for name in fp.STATS.__slots__}
     try:
         for value in values:
