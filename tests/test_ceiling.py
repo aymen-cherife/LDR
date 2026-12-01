@@ -88,23 +88,26 @@ def test_the_cache_holds_a_reference_so_an_id_cannot_be_reused_while_cached():
 
 def test_a_new_object_with_a_freed_objects_id_is_computed_fresh(monkeypatch):
     monkeypatch.setattr(fp, "IDENTITY_LIMIT", 1)
-    old = big_tuple(0)
-    old_id, old_token = id(old), fp.fingerprint_details(old)[0]
-    fp.fingerprint_details(big_tuple(1000))  # evicts the first entry (the limit is 1)
-    assert (old_id, False) not in fp._identity_cache
-    del old
+    # A small tuple uses CPython's per-size free list. Disable automatic GC
+    # while reusing it: a full collection clears that free list. The old
+    # arbitrary-size allocator search could legitimately never reuse the id.
     gc.collect()
-    fresh = None
-    for attempt in range(20_000):  # ask the allocator for the freed id again
-        candidate = big_tuple(500_000 + attempt)
-        if id(candidate) == old_id:
-            fresh = candidate
-            break
-    if fresh is None:
-        pytest.skip("the allocator did not hand the id back")
-    token = fp.fingerprint_details(fresh)[0]
-    assert token == fp._fingerprint_details(fresh, fp.DEFAULT_BUDGET, False)[0]  # computed fresh
-    assert token != old_token
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        old = big_tuple(0, size=16)  # 17 visited nodes: still identity-cache eligible
+        old_id, old_token = id(old), fp.fingerprint_details(old)[0]
+        fp.fingerprint_details(big_tuple(1000, size=16))
+        assert (old_id, False) not in fp._identity_cache
+        del old
+        fresh = big_tuple(500_000, size=16)
+        assert id(fresh) == old_id  # real allocator reuse, never a skipped check
+        token = fp.fingerprint_details(fresh)[0]
+        assert token == fp._fingerprint_details(fresh, fp.DEFAULT_BUDGET, False)[0]
+        assert token != old_token
+    finally:
+        if enabled:
+            gc.enable()
 
 
 def test_a_stale_entry_for_the_same_id_is_rejected_by_the_identity_check():
