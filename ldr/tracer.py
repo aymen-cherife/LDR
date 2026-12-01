@@ -131,6 +131,7 @@ class Recorder:
         self.sampled_nodes = 0
         self.truncated = False
         self._active = False
+        self._callback_failure_counts = {}
         self._tool_id: int | None = None
         self._scope_cache: dict[str, bool] = {}
         self._display_cache: dict[str, str] = {}
@@ -613,45 +614,107 @@ class Recorder:
             node.timing = timing
             node.ms = timing["elapsed_ms"]
 
-    def _on_start(self, code, offset):
-        if self.call_stream is not None and not self.call_stream.keeping_details:
-            self._halt()
-            return
-        if get_ident() == self._quiet_thread:
-            return  # LDR's own sending thread is never recorded
-        mon = sys.monitoring
-        if not self._in_scope(code.co_filename):
-            if self._skip(code) or not self._boundary_wanted(code):
-                # Not recorded: switched off at its first event, for the whole run.
-                return mon.DISABLE
-            self._start_boundary(code, sys._getframe(1))
-            # This code can be called directly from the project on another invocation.
-            return
-        if self._skip(code):
-            return mon.DISABLE
+    def callback_failures(self):
+        entries = [
+            {"exception": key[0], "message": key[1], "function": key[2],
+             "event": key[3], "loss": key[4], "count": count}
+            for key, count in self._callback_failure_counts.items()
+        ]
+        return {"total": sum(item["count"] for item in entries), "entries": entries}
+
+    def _callback_failed(self, code, event, error, frame):
+        def note(error, loss):
+            kind = type(error)
+            text = capture_error(error)
+            prefix = kind.__name__ + ": "
+            message = text[len(prefix):] if text.startswith(prefix) else text
+            key = (kind.__module__ + "." + kind.__qualname__, message,
+                   code.co_qualname, event, loss)
+            self._callback_failure_counts[key] = self._callback_failure_counts.get(key, 0) + 1
+
+        note(error, "remaining capture for this call")
         try:
-            frame = sys._getframe(1)
-        except Exception:
-            return
-        at = perf_counter_ns()
-        stack = _stack.get()
-        parent = stack[-1] if stack else None
-        key, identity = self._address_key(code)
-        frame_id, segment = self._next_address(code, parent, key, identity)
-        if not self.build_tree:
-            entry = self._new_shadow(code, frame, frame_id)
-            self._start_capture(code, frame, frame_id, identity, at)
+            fid = id(frame)
+            stack = _stack.get()
+            entries = [entry for entry in stack if self._entry_fid(entry) == fid]
+            suspended = self.suspended.pop(fid, None)
+            if suspended is not None:
+                entries.append(suspended)
+            traceback = error.__traceback__
+            while traceback is not None:
+                if traceback.tb_frame.f_code.co_filename == __file__:
+                    entry = traceback.tb_frame.f_locals.get("entry")
+                    if isinstance(entry, (Node, _Shadow)) and self._entry_fid(entry) == fid:
+                        entries.append(entry)
+                traceback = traceback.tb_next
+            parent_stack = tuple(entry for entry in stack if self._entry_fid(entry) != fid)
+            _stack.set(parent_stack)
+            children = parent_stack[-1].children if parent_stack else self.roots
+            for entry in entries:
+                if isinstance(entry, _Shadow):
+                    self._addresses.pop(entry.address, None)
+                    # Keep completed children even when their parent's event failed.
+                    for child in entry.children:
+                        if not any(known is child for known in children):
+                            children.append(child)
+            for mapping in (self._timings, self._receivers, self._size_rows,
+                            self._immutable_inputs, self._mutable_evidence):
+                mapping.pop(fid, None)
+            if self.call_stream is not None:
+                with self.call_stream.lock:
+                    self.call_stream.active.pop(fid, None)
+                    self.call_stream.deep.pop(fid, None)
+        except BaseException as cleanup_error:
+            kind = type(cleanup_error)
+            if not isinstance(cleanup_error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
+                raise
+            note(cleanup_error, "call bookkeeping could not be restored")
+
+    def _on_start(self, code, offset):
+        try:
+            if self.call_stream is not None and not self.call_stream.keeping_details:
+                self._halt()
+                return
+            if get_ident() == self._quiet_thread:
+                return  # LDR's own sending thread is never recorded
+            mon = sys.monitoring
+            if not self._in_scope(code.co_filename):
+                if self._skip(code) or not self._boundary_wanted(code):
+                    # Not recorded: switched off at its first event, for the whole run.
+                    return mon.DISABLE
+                self._start_boundary(code, sys._getframe(1))
+                # This code can be called directly from the project on another invocation.
+                return
+            if self._skip(code):
+                return mon.DISABLE
+            try:
+                frame = sys._getframe(1)
+            except Exception:
+                return
+            at = perf_counter_ns()
+            stack = _stack.get()
+            parent = stack[-1] if stack else None
+            key, identity = self._address_key(code)
+            frame_id, segment = self._next_address(code, parent, key, identity)
+            if not self.build_tree:
+                entry = self._new_shadow(code, frame, frame_id)
+                self._start_capture(code, frame, frame_id, identity, at)
+                _stack.set(stack + (entry,))
+                return
+            focused = self._focus_matches(frame_id, segment)
+            entry = self._new_node(code, frame, frame_id, detailed=focused)
+            entry.__dict__["_segment"] = segment
+            self._attach(entry, stack)
+            self.n_nodes += 1
+            if focused:
+                self.inspection_matches += 1
+            self._start_capture(code, frame, frame_id, identity, at, entry)
             _stack.set(stack + (entry,))
-            return
-        focused = self._focus_matches(frame_id, segment)
-        entry = self._new_node(code, frame, frame_id, detailed=focused)
-        entry.__dict__["_segment"] = segment
-        self._attach(entry, stack)
-        self.n_nodes += 1
-        if focused:
-            self.inspection_matches += 1
-        self._start_capture(code, frame, frame_id, identity, at, entry)
-        _stack.set(stack + (entry,))
+        except BaseException as error:
+            kind = type(error)
+            if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
+                raise
+            self._callback_failed(code, 'PY_START', error, sys._getframe(1))
 
     def _boundary_wanted(self, code) -> bool:
         """Whether boundary capture records calls into this code outside the project.
@@ -747,18 +810,24 @@ class Recorder:
         entry.__dict__["_state_line"] = next_line
 
     def _on_line(self, code, line_number):
-        if not self._in_scope(code.co_filename) or self._skip(code):
-            return sys.monitoring.DISABLE
         try:
-            frame = sys._getframe(1)
-        except Exception:
-            return
-        if self.call_stream is not None and self.call_stream.store.capture_lines:
-            self.call_stream.record_line(id(frame), line_number)
-        if code in self._deep_codes:
-            self.call_stream.record_deep(frame, line_number, "line")
-        if self.focus_frame:
-            self._capture_state_transition(code, frame, line_number)
+            if not self._in_scope(code.co_filename) or self._skip(code):
+                return sys.monitoring.DISABLE
+            try:
+                frame = sys._getframe(1)
+            except Exception:
+                return
+            if self.call_stream is not None and self.call_stream.store.capture_lines:
+                self.call_stream.record_line(id(frame), line_number)
+            if code in self._deep_codes:
+                self.call_stream.record_deep(frame, line_number, "line")
+            if self.focus_frame:
+                self._capture_state_transition(code, frame, line_number)
+        except BaseException as error:
+            kind = type(error)
+            if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
+                raise
+            self._callback_failed(code, 'LINE', error, sys._getframe(1))
 
     def _matching_stack(self, frame) -> tuple[tuple[Node | _Shadow, ...], Node | _Shadow] | None:
         stack = _stack.get()
@@ -868,47 +937,71 @@ class Recorder:
                 _mark_handled(child)
 
     def _on_return(self, code, offset, retval):
-        if not self._in_scope(code.co_filename):
-            if self._skip(code) or not self._boundary_wanted(code):
+        try:
+            if not self._in_scope(code.co_filename):
+                if self._skip(code) or not self._boundary_wanted(code):
+                    return sys.monitoring.DISABLE
+                self.boundaries.close(id(sys._getframe(1)), retval)
+                return
+            if self._skip(code):
                 return sys.monitoring.DISABLE
-            self.boundaries.close(id(sys._getframe(1)), retval)
-            return
-        if self._skip(code):
-            return sys.monitoring.DISABLE
-        frame = sys._getframe(1)
-        timing = self._finish_timing(frame, perf_counter_ns())
-        if code in self._deep_codes:
-            self.call_stream.record_deep(frame, None, "return")
-        self._close(code, frame, timing, return_value=retval)
+            frame = sys._getframe(1)
+            timing = self._finish_timing(frame, perf_counter_ns())
+            if code in self._deep_codes:
+                self.call_stream.record_deep(frame, None, "return")
+            self._close(code, frame, timing, return_value=retval)
+        except BaseException as error:
+            kind = type(error)
+            if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
+                raise
+            self._callback_failed(code, 'PY_RETURN', error, sys._getframe(1))
 
     def _on_yield(self, code, offset, retval):
-        if not self._in_scope(code.co_filename) or self._skip(code):
-            return sys.monitoring.DISABLE  # boundary capture does not follow yields
         try:
-            frame = sys._getframe(1)
-        except Exception:
-            return
-        timing = self._timings.get(id(frame))
-        if timing is not None:
-            timing.pause(perf_counter_ns())
-        if code in self._deep_codes:
-            self.call_stream.record_deep(frame, None, "yield")
-        matched = self._matching_stack(frame)
-        if matched is None:
-            return
-        parent_stack, entry = matched
-        self.suspended[id(frame)] = entry
-        _stack.set(parent_stack)
+            if not self._in_scope(code.co_filename) or self._skip(code):
+                return sys.monitoring.DISABLE  # boundary capture does not follow yields
+            try:
+                frame = sys._getframe(1)
+            except Exception:
+                return
+            timing = self._timings.get(id(frame))
+            if timing is not None:
+                timing.pause(perf_counter_ns())
+            if code in self._deep_codes:
+                self.call_stream.record_deep(frame, None, "yield")
+            matched = self._matching_stack(frame)
+            if matched is None:
+                return
+            parent_stack, entry = matched
+            self.suspended[id(frame)] = entry
+            _stack.set(parent_stack)
+        except BaseException as error:
+            kind = type(error)
+            if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
+                raise
+            self._callback_failed(code, 'PY_YIELD', error, sys._getframe(1))
 
     def _on_resume(self, code, offset):
-        if not self._in_scope(code.co_filename) or self._skip(code):
-            return sys.monitoring.DISABLE
-        self._resumed(code, sys._getframe(1))
+        try:
+            if not self._in_scope(code.co_filename) or self._skip(code):
+                return sys.monitoring.DISABLE
+            self._resumed(code, sys._getframe(1))
+        except BaseException as error:
+            kind = type(error)
+            if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
+                raise
+            self._callback_failed(code, 'PY_RESUME', error, sys._getframe(1))
 
     def _on_throw(self, code, offset, _exception):
-        # PY_THROW cannot be switched off per code object.
-        if self._in_scope(code.co_filename) and not self._skip(code):
-            self._resumed(code, sys._getframe(1))
+        try:
+            # PY_THROW cannot be switched off per code object.
+            if self._in_scope(code.co_filename) and not self._skip(code):
+                self._resumed(code, sys._getframe(1))
+        except BaseException as error:
+            kind = type(error)
+            if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
+                raise
+            self._callback_failed(code, 'PY_THROW', error, sys._getframe(1))
 
     def _resumed(self, code, frame):
         fid = id(frame)
@@ -922,18 +1015,24 @@ class Recorder:
             _stack.set(_stack.get() + (entry,))
 
     def _on_unwind(self, code, offset, exc):
-        if not self._in_scope(code.co_filename):
-            # PY_UNWIND cannot be switched off per code object.
-            if self.boundaries is not None and self._boundary_code.get(code):
-                self.boundaries.close(id(sys._getframe(1)), exc, raised=True)
-            return
-        if self._skip(code):
-            return
-        frame = sys._getframe(1)
-        timing = self._finish_timing(frame, perf_counter_ns())
-        if code in self._deep_codes:
-            self.call_stream.record_deep(frame, None, "unwind")
-        self._close(code, frame, timing, error=capture_error(exc))
+        try:
+            if not self._in_scope(code.co_filename):
+                # PY_UNWIND cannot be switched off per code object.
+                if self.boundaries is not None and self._boundary_code.get(code):
+                    self.boundaries.close(id(sys._getframe(1)), exc, raised=True)
+                return
+            if self._skip(code):
+                return
+            frame = sys._getframe(1)
+            timing = self._finish_timing(frame, perf_counter_ns())
+            if code in self._deep_codes:
+                self.call_stream.record_deep(frame, None, "unwind")
+            self._close(code, frame, timing, error=capture_error(exc))
+        except BaseException as error:
+            kind = type(error)
+            if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
+                raise
+            self._callback_failed(code, 'PY_UNWIND', error, sys._getframe(1))
 
     def _claim_tool_id(self) -> int:
         mon = sys.monitoring
@@ -1002,6 +1101,7 @@ class Recorder:
             raise
         if self.call_stream is not None:
             self.call_stream.preview_of = self._late_preview
+            self.call_stream._callback_failures = self.callback_failures
             self._quiet_thread = self.call_stream.flusher_ident
         self._active = True
 

@@ -81,6 +81,7 @@ class CallStream:
         self.previous_load_s = None
         self.preview_of = None
         self.flusher_ident = None
+        self._callback_failures = None
         if getattr(store, "remote", False):
             flusher = threading.Thread(target=self._flush_periodically, name="ldr-flush", daemon=True)
             flusher.start()
@@ -458,6 +459,7 @@ class CallStream:
                 "locations": {function: list(place) for function, place in self.locations.items()},
                 "write_failed": self.write_failed,
                 "calls": dict(sorted(self.counts.items(), key=lambda item: (-item[1], item[0]))[:50]),
+                "callback_failures": self._callback_failures() if self._callback_failures else {"total": 0, "entries": []},
                 "fingerprint": {
                     "native_failures": native_failures(),
                     "tmp_normalized": STATS.tmp_normalized,

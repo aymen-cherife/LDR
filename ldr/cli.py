@@ -1434,6 +1434,16 @@ def main(argv=None) -> int:
                                         for kind, count in item["values"].items()]}
                             for k, item in failures.items()],
             }
+            callback_failures = {}
+            for summary in stream_summaries:
+                for entry in summary.get("callback_failures", {}).get("entries", []):
+                    key = tuple(entry[name] for name in ("exception", "message", "function", "event", "loss"))
+                    callback_failures[key] = callback_failures.get(key, 0) + entry["count"]
+            status["callback_failures"] = {
+                "total": sum(callback_failures.values()),
+                "entries": [dict(zip(("exception", "message", "function", "event", "loss"), key), count=count)
+                            for key, count in callback_failures.items()],
+            }
             too_large = _too_large(store, stream_summaries)
             if too_large:
                 status["too_large"] = too_large
@@ -1564,6 +1574,10 @@ def main(argv=None) -> int:
         if repro := status.get("reproducibility"):
             if "error" not in repro:
                 redaction_note += _reproducibility_line(repro)
+        if status.get("callback_failures", {}).get("total", 0):
+            redaction_note += (f"CALLBACK CAPTURE: {status['callback_failures']['total']} failure(s); "
+                               "remaining capture for affected calls was lost. "
+                               "Full list: .ldr/last.json status.callback_failures.\n")
         if status.get("native_failures", {}).get("total", 0):
             redaction_note += (f"NATIVE READER: {status['native_failures']['total']} value(s) failed; "
                                "Python was used. Full list: .ldr/last.json status.native_failures.\n")

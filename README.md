@@ -73,6 +73,14 @@ each call and stores detail according to the keep rules. An actual write
 failure marks the recording incomplete and reports the committed call count,
 last recorded address, available disk space, and the next command.
 
+Exceptions and native panics inside recording callbacks leave the program's
+values and outcome unchanged. Recording resumes where possible; remaining
+capture for the affected call is lost and disclosed. The result's
+`status.callback_failures` lists every distinct exception, message, function,
+event and loss with its count, plus the total. A nonzero total adds one line
+to the short output pointing to that list. Program control-flow exceptions
+(`KeyboardInterrupt` and `SystemExit`) still propagate.
+
 Set `capture_lines = true` in the same table to store an `executed_lines` list
 in first-visit order for retained calls. A line appears once per call.
 See the [line capture audit](evaluation/README.md#line-budget-audit) for
