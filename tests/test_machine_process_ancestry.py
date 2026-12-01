@@ -3,6 +3,21 @@ import json
 from ldr import machine
 
 
+def test_linux_zombie_has_no_live_process_identity(monkeypatch):
+    import io
+    monkeypatch.setattr(machine, 'WINDOWS', False)
+    monkeypatch.setattr(machine, 'DARWIN', False)
+    monkeypatch.setattr(machine.os, 'sysconf', lambda _: 100, raising=False)
+    fields = [b'Z'] + [b'0'] * 18 + [b'500']
+    files = {
+        '/proc/123/stat': lambda: io.BytesIO(b'123 (python) ' + b' '.join(fields)),
+        '/proc/123/comm': lambda: io.StringIO('python\n'),
+        '/proc/stat': lambda: io.BytesIO(b'btime 1000\n'),
+    }
+    monkeypatch.setattr('builtins.open', lambda path, *a, **k: files[path]())
+    assert machine.process_identity(123) is None
+
+
 def test_old_process_with_reused_parent_pid_is_not_an_ldr_descendant(tmp_path, monkeypatch):
     directory = tmp_path / 'run'
     directory.mkdir()

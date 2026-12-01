@@ -224,6 +224,8 @@ def process_identity(pid: int):
     try:
         with open(f"/proc/{pid}/stat", "rb") as handle:
             fields = handle.read().rsplit(b")", 1)[1].split()
+        if fields[0] in (b"Z", b"X"):
+            return None
         with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as handle:
             name = handle.read().strip().lower()
         with open("/proc/stat", "rb") as handle:

@@ -232,3 +232,6 @@ A redacted value keeps no value and no hash, so it is never compared. Each run r
 - [Inspection ranking design](docs/inspection-ranking.md)
 
 LDR 0.6.0 is still a prototype. The current goal is to measure whether structured runtime evidence helps coding agents resolve real failures with fewer investigation turns—not to maximize debugger features.
+
+On Linux, an exited supervisor awaiting reaping counts as gone; a waiter does
+not keep waiting merely because that zombie still has a process ID.
