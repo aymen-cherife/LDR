@@ -23,3 +23,37 @@ def test_off_does_not_import_or_patch_ldr():
     result = processes.run([sys.executable, '-c', 'import sys; print("ldr.tracer" in sys.modules)'],
                             env=env, capture_output=True, text=True, check=True)
     assert result.stdout.strip() == 'False'
+
+
+def test_machine_check_finishes_before_recording(tmp_path, monkeypatch):
+    import json
+    import runpy
+    from types import SimpleNamespace
+    from evaluation import overhead
+
+    root = tmp_path / 'rich'
+    (root / '.ldr').mkdir(parents=True)
+    (root / '.ldr' / 'last.json').write_text(json.dumps({
+        'status': {'timing': {'execution_seconds': 1}, 'recorded_nodes': 1},
+    }))
+    monkeypatch.setitem(sys.modules, 'overhead', overhead)
+    monkeypatch.setattr(overhead, 'build', lambda *_: (
+        root, [], [sys.executable, '-m', 'ldr', 'pytest', 'tests/test_text.py', '--'],
+    ))
+    monkeypatch.setattr(overhead, 'environment', lambda *_: {'PYTHONPATH': ''})
+    monkeypatch.setattr(overhead, 'clean', lambda *_: None)
+    monkeypatch.setattr(sys, 'argv', ['run_probe.py', 'P', 'native', str(tmp_path / 'out')])
+    completed = []
+
+    def run(command, **kwargs):
+        if command[-1] == 'check_machine':
+            completed.append('machine')
+        else:
+            assert completed == ['machine'], 'machine check still running when recording starts'
+            completed.append('recording')
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(processes, 'run', run)
+    monkeypatch.setattr(processes, 'Popen', lambda *a, **k: SimpleNamespace())
+    runpy.run_path(str(Path(__file__).with_name('run_probe.py')))
+    assert completed == ['machine', 'recording']

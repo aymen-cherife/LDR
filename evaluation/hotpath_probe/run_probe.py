@@ -40,7 +40,8 @@ with tempfile.TemporaryDirectory(prefix='ldr-hotpath-hook-') as tmp:
     env['PYTHONPATH'] = str(hook) + os.pathsep + str(HERE) + os.pathsep + env['PYTHONPATH']
     overhead.clean(root)
     with (out / 'machine.log').open('w') as machine:
-        processes.Popen([sys.executable, '-m', 'ldr', 'check_machine'], cwd=REPO, stdout=machine, stderr=machine)
+        processes.run([sys.executable, '-m', 'ldr', 'check_machine'], cwd=out, env=env,
+                      stdout=machine, stderr=machine)
     with (out / 'run.log').open('w') as log:
         start = time.perf_counter(); result = processes.run(traced, cwd=root, env=env, stdout=log, stderr=log)
         wall = time.perf_counter() - start
