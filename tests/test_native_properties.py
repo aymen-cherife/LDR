@@ -118,8 +118,9 @@ print(json.dumps([engine.capture(value)['digest'] for value in values]))
 
 
 def test_blueprint_string_decisions_stay_with_python():
+    import os, tempfile
     engine=reader()
-    for value in ['é','\ud800','/tmp/case','?key=ordinary','ghp_'+'a'*36]:
+    for value in ['é','\ud800',os.path.join(tempfile.gettempdir(),'case'),'?key=ordinary','ghp_'+'a'*36]:
         result=parity(engine,value)
         assert result['delegated']==1
         assert sum(result['delegated_by_type'].values())==1

@@ -202,6 +202,7 @@ def test_reader_in_place_slot_declaration_edits_and_subclass_keys():
 
 
 def test_reader_unknown_key_policy_and_delegated_normalization():
+    import os, tempfile
     engine=reader()
     class Key:
         @property
@@ -210,7 +211,7 @@ def test_reader_unknown_key_policy_and_delegated_normalization():
     actual=engine.walk(value)
     assert actual['status']==fp.FAILED
     assert actual['delegated']==1
-    assert engine.walk('label=/tmp/tmpnative/é')['normalized']==1
+    assert engine.walk('label='+os.path.join(tempfile.gettempdir(),'tmpnative','é'))['normalized']==1
 
 
 def test_reader_theme_color_dependencies_are_native():
