@@ -261,3 +261,8 @@ at close; copied contexts retain the address text they need.
 The task-local trace stack uses immutable linked pairs. Entry and the usual
 matching return update one pair, independent of nesting depth; copied asyncio
 contexts keep separate stacks and the same causal addresses.
+
+Streaming entry can share one proof that its task-local head is the immediate
+physical caller. Receiver, active timing and stream parent are still read at
+their original capture points. Other contexts and unrecorded bridge frames
+retain the physical caller walk; generator resume timing retains that walk.

@@ -297,7 +297,7 @@ class Recorder:
             if name in frame.f_locals and name not in ("self", "cls")
         }
 
-    def _argument_fingerprints(self, code, frame, *, entering=False) -> dict[str, str]:
+    def _argument_fingerprints(self, code, frame, entering=False, parent_fid=None) -> dict[str, str]:
         """Fingerprint each argument, reusing proven stable entry digests at exit."""
         walked = STATS.nodes
         result: dict[str, str] = {}
@@ -313,7 +313,13 @@ class Recorder:
         skipped = None
         if remember:
             held = locals_.get(receiver) if receiver is not None else None
-            skipped = receiver is not None and held is not None and held is self._caller_receiver(frame)
+            if receiver is not None and held is not None:
+                caller = self._receivers.get(parent_fid) if parent_fid is not None else None
+                owner = (caller[1] if caller is not None and id(caller[0]) == parent_fid
+                         else self._caller_receiver(frame))
+                skipped = held is owner
+            else:
+                skipped = False
             self._receivers[id(frame)] = (frame, held, skipped)
             if skipped:
                 self.call_stream.receivers_shared += 1
@@ -587,8 +593,18 @@ class Recorder:
         return None
 
     def _start_capture(self, code, frame, frame_id, identity, at, node=None):
+        parent_fid = None
+        stack = _stack.get()
+        if self.call_stream is not None and stack:
+            caller = frame.f_back
+            fid = id(caller)
+            if caller is not None and self._entry_fid(stack[0][0]) == fid:
+                parent_fid = fid
         timing = CallTiming(at)
-        timing.resume(at, self._timing_parent(frame))
+        parent = self._timings.get(parent_fid) if parent_fid is not None else None
+        if parent is None or parent.active_since is None:
+            parent = self._timing_parent(frame)
+        timing.resume(at, parent)
         self._timings[id(frame)] = timing
         if self.call_stream is None:
             return
@@ -596,7 +612,7 @@ class Recorder:
             inputs = (
                 node.in_fp
                 if node is not None
-                else self._argument_fingerprints(code, frame, entering=True)
+                else self._argument_fingerprints(code, frame, True, parent_fid)
             )
         function = f"{self.frame_prefix}{identity}"
         if function not in self.call_stream.locations:
@@ -626,7 +642,8 @@ class Recorder:
                 mon = sys.monitoring
                 mon.set_local_events(self._tool_id, code, mon.events.LINE)
             self._deep_codes.add(code)
-        self.call_stream.start(frame, frame_id, function, inputs, preview, deep=deep, detail=detail)
+        self.call_stream.start(frame, frame_id, function, inputs, preview, parent_fid,
+                               deep=deep, detail=detail)
 
     def _finish_timing(self, frame, at):
         timing = self._timings.pop(id(frame), None)

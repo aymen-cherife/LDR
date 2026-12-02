@@ -168,7 +168,7 @@ class CallStream:
         entry = self.active.get(id(frame))
         return entry[2] if entry is not None else None
 
-    def start(self, frame, frame_id, function, inputs, preview, *, deep=False, detail=True):
+    def start(self, frame, frame_id, function, inputs, preview, parent_fid=None, *, deep=False, detail=True):
         with self.lock:
             if self.finished:
                 return
@@ -176,11 +176,14 @@ class CallStream:
             if deep:
                 self.deep_started += 1
                 self.deep[id(frame)] = Timeline()
-            caller = frame.f_back
-            parent = None
-            while caller is not None and parent is None:
-                parent = self.active.get(id(caller))
-                caller = caller.f_back
+            # Argument walks can run Python. Read active state at the original
+            # point, under the same lock; never retain a stale parent entry.
+            parent = self.active.get(parent_fid) if parent_fid is not None else None
+            if parent is None:
+                caller = frame.f_back
+                while caller is not None and parent is None:
+                    parent = self.active.get(id(caller))
+                    caller = caller.f_back
             evidence = None
             if detail:
                 evidence = self._argument_values(frame, inputs, "entry", preview or {})
