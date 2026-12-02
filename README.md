@@ -267,5 +267,9 @@ physical caller. Receiver, active timing and stream parent are still read at
 their original capture points. Other contexts and unrecorded bridge frames
 retain the physical caller walk; generator resume timing retains that walk.
 
-Fingerprint-work increments are serialized so concurrent recording threads
-cannot overwrite one another's counts. This preserves every reported increment.
+Fingerprint work and completed size rows are published to per-thread lists,
+without acquiring the stream lock. The existing consumer lock serializes drains
+and merges every increment. A drain takes exactly the copied prefix; later
+appends stay for the next drain. Size metadata is snapshotted on publication
+and merged in call-completion order, together with its call's fingerprints.
+The one-batch call allowance is unchanged.

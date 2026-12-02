@@ -7,6 +7,8 @@ import time
 from hashlib import blake2b
 from time import perf_counter
 from threading import RLock
+from weakref import ref
+from operator import itemgetter
 
 from . import call_capture
 from .boundary import BoundaryStream
@@ -21,6 +23,54 @@ from .value_capture import capture_value
 # A sending child flushes a partial batch at least this often, so a hard death
 # loses at most about this much recording (or one batch).
 FLUSH_INTERVAL = 0.1
+
+
+# Control metadata stays outside recorded instance dictionaries. Each producer
+# owns its lists; the existing stream lock serializes consumers, not publishers.
+_row_buffers = {}
+_rows_local = threading.local()
+_completion_order = itemgetter(0)
+
+
+def _open_rows(stream):
+    key = id(stream)
+    def gone(reference):
+        saved = _row_buffers.get(key)
+        if saved is not None and saved[0] is reference:
+            _row_buffers.pop(key, None)
+    _row_buffers[key] = ref(stream, gone), []
+
+
+def _own_rows(stream):
+    """Register once per producer thread; subsequent publications stay inline."""
+    key = id(stream)
+    owned = getattr(_rows_local, 'owned', None)
+    if owned is None:
+        owned = _rows_local.owned = {}
+    saved = owned.get(key)
+    if saved is None or saved[0]() is not stream:
+        bucket = [[], []]
+        def gone(reference):
+            current = owned.get(key)
+            if current is not None and current[0] is reference:
+                owned.pop(key, None)
+            bucket[0].clear()
+            bucket[1].clear()
+        saved = ref(stream, gone), bucket
+        owned[key] = saved
+        _row_buffers[key][1].append(bucket)
+    _rows_local.last = saved
+    return saved
+
+
+def _take_rows(rows):
+    """Take a prefix; appends after its copy survive the exact-prefix deletion.
+
+    Publishers only append/extend. Consumers must hold their stream's lock.
+    """
+    prefix = rows[:]
+    del rows[:len(prefix)]
+    return prefix
 
 
 def call_signature(parts, error):
@@ -101,6 +151,7 @@ class CallStream:
         self.preview_of = None
         self.flusher_ident = None
         self._callback_failures = None
+        _open_rows(self)
         if getattr(store, "remote", False):
             flusher = threading.Thread(target=self._flush_periodically, name="ldr-flush", daemon=True)
             flusher.start()
@@ -131,14 +182,36 @@ class CallStream:
         return not (self.write_failed or (self.boundaries and self.boundaries.write_failed))
 
     def add_sizes(self, ordinal, rows):
-        """The sizes of the values one call walked. The flusher thread sends and clears the list."""
-        with self.lock:
-            self.sizes.extend((ordinal, *row) for row in rows)
+        """Publish one completed call's sizes, without taking the stream lock."""
+        saved = getattr(_rows_local, 'last', None)
+        if saved is None or saved[0]() is not self:
+            saved = _own_rows(self)
+        saved[1][1].append((self.completed, ordinal, tuple(map(tuple, rows))))
 
     def add_cost(self, function, nodes):
-        """Charge fingerprint work (nodes walked) to a function."""
-        with self.lock:
-            self.cost[function] = self.cost.get(function, 0) + nodes
+        """Publish work to this thread's list; the consumer merges every count."""
+        saved = getattr(_rows_local, 'last', None)
+        if saved is None or saved[0]() is not self:
+            saved = _own_rows(self)
+        # Exact-list extend of an exact tuple publishes both cells together.
+        saved[1][0].extend((function, nodes))
+
+    def _collect_rows(self):
+        """Merge stable producer prefixes while holding the existing stream lock."""
+        saved = _row_buffers.get(id(self))
+        if saved is None:
+            return
+        ordered = []
+        for costs, sizes in saved[1][:]:
+            if costs:
+                values = _take_rows(costs)
+                for index in range(0, len(values), 2):
+                    function = values[index]
+                    self.cost[function] = self.cost.get(function, 0) + values[index + 1]
+            if sizes:
+                ordered.extend(_take_rows(sizes))
+        ordered.sort(key=_completion_order)
+        self.sizes.extend((ordinal, *row) for _, ordinal, rows in ordered for row in rows)
 
     def note_call(self, function, deep=False, address=None):
         """Count a started call and say why it keeps detail from entry, if it does.
@@ -378,6 +451,7 @@ class CallStream:
             with self._batch_ready:
                 if not self.finished and len(self.pending_fp) < self.store.batch_size:
                     self._batch_ready.wait(FLUSH_INTERVAL)
+                self._collect_rows()
                 if not self.keeping_details:
                     self.pending.clear()
                     self.pending_fp.clear()
@@ -434,6 +508,8 @@ class CallStream:
                     self.last_address = fingerprints[-1][1]
 
     def flush(self):
+        with self.lock:
+            self._collect_rows()
         if getattr(self.store, "remote", False):
             with self._batch_ready:
                 self._batch_ready.notify_all()
