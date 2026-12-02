@@ -148,3 +148,9 @@ The hot-path probe partitions CallStream.start lock wait/hold into
 to that hold bucket, not to the exclusive CallStream.start row. Include the
 start hold and recorder-side proof/argument/timing work in parent comparisons.
 This partitions existing timers; it does not add a timer per lock.
+
+Cost and size publication lock bodies are partitioned as `cost.lock.*` and
+`sizes.lock.*`; flush collection locks use `rows.lock.*`. The probe times
+`_charge`, `add_cost`, `_collect_rows` and row setup/registration. Report
+recording-thread publication and all exposed waits alongside flusher merging;
+never count the same wait and background work twice in program wall.

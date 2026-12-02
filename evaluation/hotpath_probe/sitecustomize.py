@@ -65,14 +65,16 @@ if OUT and (PROGRAM or SUPERVISOR):
         for name in ('_metadata', '_address_key', '_next_address', '_new_node', '_new_shadow',
                      '_attach', '_start_capture', '_arguments', '_argument_fingerprints', '_mutable_argument_evidence',
                      '_caller_receiver', '_matching_stack', '_close',
-                     '_timing_parent', '_finish_timing'):
+                     '_timing_parent', '_finish_timing', '_charge'):
             wrap(tracer.Recorder, name, 'Recorder.' + name)
         wrap(tracer.CallTiming, 'snapshot', 'timing.snapshot')
         wrap(tracer, '_push_stack', 'stack.push')
         sizes = '_take_sizes' if hasattr(tracer.Recorder, '_take_sizes') else '_send_sizes'
         wrap(tracer.Recorder, sizes, 'Recorder._send_sizes')
-        for name in ('start', 'close', 'add_sizes', 'note_call', 'frame_address', '_compare', 'flush'):
+        for name in ('start', 'close', 'add_sizes', 'add_cost', '_collect_rows', 'note_call', 'frame_address', '_compare', 'flush'):
             wrap(call_stream.CallStream, name, 'CallStream.' + name)
+        wrap(call_stream, '_open_rows', 'rows.setup')
+        wrap(call_stream, '_own_rows', 'rows.register_thread')
         wrap(native_bridge.Readers, 'capture', 'signature.native')
         wrap(native_bridge.Fallback, 'start', 'signature.delegated_start')
         wrap(native_bridge.Fallback, 'advance', 'signature.delegated_advance')
@@ -181,9 +183,9 @@ if OUT and (PROGRAM or SUPERVISOR):
                 site = sys._getframe(1)
                 if site.f_code.co_name == '__enter__' and site.f_globals is globals():
                     site = site.f_back
-                starting = (site is not None and site.f_globals is vars(call_stream)
-                            and site.f_code.co_name == 'start')
-                label = '.start.lock' if starting else '.lock'
+                owner = site.f_code.co_name if site is not None and site.f_globals is vars(call_stream) else None
+                label = {'start': '.start.lock', 'add_cost': '.cost.lock',
+                         'add_sizes': '.sizes.lock', 'flush': '.rows.lock'}.get(owner, '.lock')
                 with clock.measure(role() + label + '.wait'):
                     ok = self.lock.acquire(*args, **kwargs)
                 if ok:
