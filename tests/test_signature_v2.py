@@ -163,7 +163,9 @@ def test_previous_matching_test_with_other_format_is_not_used(tmp_path):
     path = tmp_path / '.ldr'
     old = TraceStore.start(path, {'runner': 'pytest'}, 100, 1)
     new = TraceStore.start(path, {'runner': 'pytest'}, 100, 1)
-    with sqlite3.connect(old.path) as connection:
+    # Fixture writes share the run's configured writer. A raw DELETE-mode
+    # writer cannot delete another connection's TRUNCATE journal on Windows.
+    with old._connect() as connection, connection:
         old_invocation, = connection.execute('SELECT invocation FROM runs WHERE id=?', (old.run_id,)).fetchone()
         old_invocation = json.loads(old_invocation)
         old_invocation.pop('signature_version')
@@ -195,7 +197,9 @@ def test_explicit_reference_version_mismatch_is_explained(tmp_path):
     from ldr.sqlite_store import TraceStore
     old = TraceStore.start(tmp_path / '.ldr', {'runner': 'run'}, 100, 1)
     new = TraceStore.start(tmp_path / '.ldr', {'runner': 'run'}, 100, 1)
-    with sqlite3.connect(old.path) as connection:
+    # Fixture writes share the run's configured writer. A raw DELETE-mode
+    # writer cannot delete another connection's TRUNCATE journal on Windows.
+    with old._connect() as connection, connection:
         row, = connection.execute('SELECT invocation FROM runs WHERE id=?', (old.run_id,)).fetchone()
         invocation = json.loads(row)
         invocation.pop('signature_version')
