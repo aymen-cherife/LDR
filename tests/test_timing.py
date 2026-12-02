@@ -23,7 +23,7 @@ def test_return_matching_top_frame_needs_no_stack_search(monkeypatch, shadow):
         return builtins.range(*args)
     monkeypatch.setattr(tracer, 'range', searched_range, raising=False)
     recorder = tracer.Recorder(scope=[])
-    token = tracer._stack.set(((entry, 'known-frame'),))
+    token = tracer._stack.set(((entry, 'known-frame'), ()))
     try:
         assert recorder._matching_stack(frame) == ((), entry)
         assert searches == []

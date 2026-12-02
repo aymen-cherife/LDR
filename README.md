@@ -257,3 +257,7 @@ created; existing stores keep their retention-time conversion.
 Tasks keep their inherited causal trace address after their creator returns,
 including in streaming recording. Active call-address entries are still removed
 at close; copied contexts retain the address text they need.
+
+The task-local trace stack uses immutable linked pairs. Entry and the usual
+matching return update one pair, independent of nesting depth; copied asyncio
+contexts keep separate stacks and the same causal addresses.

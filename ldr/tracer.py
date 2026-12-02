@@ -86,7 +86,9 @@ class _Shadow:
     preserve_children: bool = False
 
 
-_stack: contextvars.ContextVar[tuple[tuple[Node | _Shadow, str], ...]] = contextvars.ContextVar(
+# Empty, or ((entry, causal address), previous pair). Updates retain task-local
+# ancestry without copying every ancestor at each entry and return.
+_stack: contextvars.ContextVar[tuple] = contextvars.ContextVar(
     "ldr_stack", default=()
 )
 
@@ -94,7 +96,7 @@ _stack: contextvars.ContextVar[tuple[tuple[Node | _Shadow, str], ...]] = context
 def _push_stack(entry, address, stack):
     # A copied task context can outlive a closed streaming call. Keep its
     # causal address with that context, not in the active-address registry.
-    _stack.set(stack + ((entry, address),))
+    _stack.set(((entry, address), stack))
 
 
 def _mark_handled(node: Node) -> None:
@@ -562,11 +564,11 @@ class Recorder:
     def _entry_frame_id(self, entry: Node | _Shadow) -> str:
         return self._addresses[entry.address] if isinstance(entry, _Shadow) else entry.frame_id
 
-    def _attach(self, node: Node, stack: tuple[tuple[Node | _Shadow, str], ...]) -> None:
+    def _attach(self, node: Node, stack: tuple) -> None:
         if not stack:
             self.roots.append(node)
         else:
-            stack[-1][0].children.append(node)
+            stack[0][0].children.append(node)
 
     def _focus_matches(self, frame_id: str, segment: str) -> bool:
         if not self.focus_frame:
@@ -661,7 +663,13 @@ class Recorder:
         try:
             fid = id(frame)
             stack = _stack.get()
-            entries = [saved[0] for saved in stack if self._entry_fid(saved[0]) == fid]
+            frames = []
+            cursor = stack
+            while cursor:
+                saved, cursor = cursor
+                frames.append(saved)
+            frames.reverse()
+            entries = [saved[0] for saved in frames if self._entry_fid(saved[0]) == fid]
             suspended = self.suspended.pop(fid, None)
             if suspended is not None:
                 entries.append(suspended)
@@ -672,9 +680,12 @@ class Recorder:
                     if isinstance(entry, (Node, _Shadow)) and self._entry_fid(entry) == fid:
                         entries.append(entry)
                 traceback = traceback.tb_next
-            parent_stack = tuple(saved for saved in stack if self._entry_fid(saved[0]) != fid)
+            parent_stack = ()
+            for saved in frames:
+                if self._entry_fid(saved[0]) != fid:
+                    parent_stack = (saved, parent_stack)
             _stack.set(parent_stack)
-            children = parent_stack[-1][0].children if parent_stack else self.roots
+            children = parent_stack[0][0].children if parent_stack else self.roots
             for entry in entries:
                 if isinstance(entry, _Shadow):
                     self._addresses.pop(entry.address, None)
@@ -718,7 +729,7 @@ class Recorder:
                 return
             at = perf_counter_ns()
             stack = _stack.get()
-            parent = stack[-1] if stack else None
+            parent = stack[0] if stack else None
             key, identity = self._address_key(code)
             frame_id, segment = self._next_address(code, parent, key, identity)
             if not self.build_tree:
@@ -854,20 +865,18 @@ class Recorder:
                 raise
             self._callback_failed(code, 'LINE', error, sys._getframe(1))
 
-    def _matching_stack(self, frame) -> tuple[tuple[tuple[Node | _Shadow, str], ...], Node | _Shadow] | None:
+    def _matching_stack(self, frame) -> tuple[tuple, Node | _Shadow] | None:
         stack = _stack.get()
-        if not stack:
-            return None
+        original = stack
         fid = id(frame)
-        entry = stack[-1][0]
-        if self._entry_fid(entry) == fid:
-            return stack[:-1], entry
-        for index in range(len(stack) - 2, -1, -1):
-            entry = stack[index][0]
+        while stack:
+            saved, parent = stack
+            entry = saved[0]
             if self._entry_fid(entry) == fid:
-                if index != len(stack) - 1:
+                if stack is not original:
                     self.truncated = True
-                return stack[:index], entry
+                return parent, entry
+            stack = parent
         return None
 
     def _close(self, code, frame, timing, *, error=None, return_value=None):
