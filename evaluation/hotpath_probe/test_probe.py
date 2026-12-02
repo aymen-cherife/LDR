@@ -103,3 +103,21 @@ assert space['clock'].rows['supervisor.insert.value_sizes'][0]==1
     result = processes.run([sys.executable, '-c', script], env=env,
                            capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_probe_times_timing_dictionary_materialization(tmp_path):
+    probe = Path(__file__).with_name('sitecustomize.py').resolve()
+    script = f'''import runpy
+space=runpy.run_path({str(probe)!r})
+from ldr.timing import CallTiming
+value=CallTiming(0)
+value.resume(0,None)
+value.pause(100)
+assert value.snapshot(100,complete=True)['complete'] is True
+assert space['clock'].rows['recording.timing.snapshot'][0]==1
+'''
+    env = dict(os.environ, LDR_RUN_CHILD='1', LDR_HOTPATH_OUT=str(tmp_path),
+               PYTHONPATH=str(probe.parent))
+    result = processes.run([sys.executable, '-c', script], env=env,
+                           capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

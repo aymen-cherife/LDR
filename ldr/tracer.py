@@ -624,7 +624,7 @@ class Recorder:
         timing = self._timings.pop(id(frame), None)
         if timing is not None:
             timing.pause(at)
-            return timing.snapshot(at, complete=True)
+            return timing, at
         return None
 
     @staticmethod
@@ -874,6 +874,8 @@ class Recorder:
             return
         parent_stack, entry = matched
         node_retained = isinstance(entry, Node)
+        if isinstance(timing, tuple) and (node_retained or error is not None):
+            timing = timing[0].snapshot(timing[1], complete=True)
         frame_id = entry.frame_id if node_retained else self._addresses[entry.address]
         stream = self.call_stream
         out = out_fp = None

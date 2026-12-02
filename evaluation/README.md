@@ -132,3 +132,9 @@ The recorder reuses immutable per-code argument names and the first receiver
 name, alongside its existing function/address and source metadata caches. Cost
 accounting uses the same cached function identity. Frame argument values, module
 globals, test partitions and redaction decisions are still read for each call.
+
+Timing still accounts for every observed call, but its output dictionary is
+built only after the call keeps detail (including a late failure or changed
+call). Deferred snapshots retain the original return timestamp.
+The hotpath probe times `CallTiming.snapshot` separately on both comparison
+commits, so moving it out of `_finish_timing` cannot manufacture a phase saving.

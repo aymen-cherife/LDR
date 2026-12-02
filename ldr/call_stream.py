@@ -322,6 +322,8 @@ class CallStream:
                 if self._inflight + len(self.pending_fp) >= self.store.batch_size:
                     self.flush()
                 return
+            if isinstance(timing, tuple):
+                timing = timing[0].snapshot(timing[1], complete=True)
             fields = {
                 "entry": inputs,
                 "exit": exit_inputs,

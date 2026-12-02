@@ -67,6 +67,7 @@ if OUT and (PROGRAM or SUPERVISOR):
                      '_caller_receiver', '_matching_stack', '_close',
                      '_timing_parent', '_finish_timing'):
             wrap(tracer.Recorder, name, 'Recorder.' + name)
+        wrap(tracer.CallTiming, 'snapshot', 'timing.snapshot')
         sizes = '_take_sizes' if hasattr(tracer.Recorder, '_take_sizes') else '_send_sizes'
         wrap(tracer.Recorder, sizes, 'Recorder._send_sizes')
         for name in ('start', 'close', 'add_sizes', 'note_call', 'frame_address', '_compare', 'flush'):
