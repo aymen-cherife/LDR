@@ -266,3 +266,6 @@ Streaming entry can share one proof that its task-local head is the immediate
 physical caller. Receiver, active timing and stream parent are still read at
 their original capture points. Other contexts and unrecorded bridge frames
 retain the physical caller walk; generator resume timing retains that walk.
+
+Fingerprint-work increments are serialized so concurrent recording threads
+cannot overwrite one another's counts. This preserves every reported increment.

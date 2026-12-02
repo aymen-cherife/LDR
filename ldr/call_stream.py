@@ -137,7 +137,8 @@ class CallStream:
 
     def add_cost(self, function, nodes):
         """Charge fingerprint work (nodes walked) to a function."""
-        self.cost[function] = self.cost.get(function, 0) + nodes
+        with self.lock:
+            self.cost[function] = self.cost.get(function, 0) + nodes
 
     def note_call(self, function, deep=False, address=None):
         """Count a started call and say why it keeps detail from entry, if it does.
