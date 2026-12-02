@@ -14,6 +14,7 @@ import sys
 from _thread import get_ident
 from dataclasses import dataclass, field
 from itertools import count
+from weakref import ref
 from time import perf_counter_ns
 
 from contextlib import nullcontext
@@ -37,6 +38,32 @@ def shape_of(value) -> tuple[str, int | None]:
     """
     kind = type(value)
     return (kind.__name__, len(value).bit_length() if kind in _SIZED else None)
+
+
+_argument_code_facts = {}
+
+
+def _code_arguments(code):
+    """Immutable code facts only; never cache values read from a frame."""
+    key = id(code)
+    saved = _argument_code_facts.get(key)
+    if saved is not None and saved[0]() is code:
+        return saved[1]
+    index = code.co_argcount + code.co_kwonlyargcount
+    names = list(code.co_varnames[:index])
+    if code.co_flags & inspect.CO_VARARGS:
+        names.append(code.co_varnames[index])
+        index += 1
+    if code.co_flags & inspect.CO_VARKEYWORDS:
+        names.append(code.co_varnames[index])
+    receiver = names[0] if code.co_argcount and names[0] in _RECEIVERS else None
+    facts = tuple(names), receiver
+    def forgotten(reference):
+        saved = _argument_code_facts.get(key)
+        if saved is not None and saved[0] is reference:
+            _argument_code_facts.pop(key, None)
+    _argument_code_facts[key] = ref(code, forgotten), facts
+    return facts
 
 
 _NO_CONTEXT = nullcontext()
@@ -274,7 +301,7 @@ class Recorder:
         saved_policy, saved_values = saved if saved is not None else (None, {})
         # A receiver that is the same object as the calling call's receiver is read by
         # that call (at its entry and exit), not again here. The first parameter only.
-        receiver = code.co_varnames[0] if code.co_argcount and code.co_varnames[0] in _RECEIVERS else None
+        names, receiver = _code_arguments(code)
         skipped = None
         if remember:
             held = locals_.get(receiver) if receiver is not None else None
@@ -286,7 +313,7 @@ class Recorder:
             # Every call is registered at entry, so every call is released here.
             known = self._receivers.pop(id(frame), None)
             skipped = known is not None and known[0] is frame and known[2]
-        for name in self._argument_names(code):
+        for name in names:
             if name not in locals_:
                 continue
             if skipped and name == receiver:
@@ -348,9 +375,9 @@ class Recorder:
         """Record the fingerprint work done since ``walked_before`` against this function."""
         spent = STATS.nodes - walked_before
         if spent and self.call_stream is not None:
-            self.call_stream.add_cost(
-                f"{self._source_id(code.co_filename)}:{code.co_qualname}", spent
-            )
+            entry = self._address_keys.get(id(code))
+            identity = entry[1][1] if entry is not None else self._address_key(code)[1]
+            self.call_stream.add_cost(identity, spent)
 
     def _halt(self) -> None:
         """Stop receiving events, keeping what was recorded. The run is marked incomplete."""
@@ -389,15 +416,8 @@ class Recorder:
         return False
 
     @staticmethod
-    def _argument_names(code) -> list[str]:
-        names = list(code.co_varnames[: code.co_argcount + code.co_kwonlyargcount])
-        index = code.co_argcount + code.co_kwonlyargcount
-        if code.co_flags & inspect.CO_VARARGS:
-            names.append(code.co_varnames[index])
-            index += 1
-        if code.co_flags & inspect.CO_VARKEYWORDS:
-            names.append(code.co_varnames[index])
-        return names
+    def _argument_names(code) -> tuple[str, ...]:
+        return _code_arguments(code)[0]
 
     def _mutable_argument_evidence(self, code, frame) -> dict[str, tuple[int, str]]:
         """Capture bounded entry state for common caller-owned mutable values."""

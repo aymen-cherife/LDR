@@ -127,3 +127,8 @@ boundary events, without retaining program values. SQLite bulk inserts have
 per-table timers so a representation change can be judged on its own insert
 work. Native call-part preparation has its own containing timer. These are
 developer measurements; callback guards are never wrapped or rewritten.
+
+The recorder reuses immutable per-code argument names and the first receiver
+name, alongside its existing function/address and source metadata caches. Cost
+accounting uses the same cached function identity. Frame argument values, module
+globals, test partitions and redaction decisions are still read for each call.
