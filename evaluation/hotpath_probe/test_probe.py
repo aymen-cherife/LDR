@@ -172,6 +172,8 @@ from ldr import call_stream as cs
 exec("def add_cost(self, function, nodes):\\n with self.lock: self.cost[function]=self.cost.get(function,0)+nodes\\ndef add_sizes(self, ordinal, rows):\\n with self.lock: self.sizes.extend((ordinal,*row) for row in rows)\\n",vars(cs))
 cs.CallStream.add_cost=cs.add_cost
 cs.CallStream.add_sizes=cs.add_sizes
+space['wrap'](cs.CallStream,'add_cost','CallStream.add_cost')
+space['wrap'](cs.CallStream,'add_sizes','CallStream.add_sizes')
 store=SimpleNamespace(reference_run=None,capture_boundaries=False,capture_lines=False,remote=False)
 stream=cs.CallStream(store,'main')
 stream.add_cost('fn',1)
@@ -179,6 +181,28 @@ stream.add_sizes(1,[('exit','return','','int',1)])
 assert space['clock'].rows['recording.cost.lock.hold'][0]==1
 assert space['clock'].rows['recording.sizes.lock.hold'][0]==1
 assert space['clock'].rows.get('recording.lock.hold',[0])[0]==0
+'''
+    env=dict(os.environ,LDR_RUN_CHILD='1',LDR_HOTPATH_OUT=str(tmp_path),PYTHONPATH=str(probe.parent))
+    result=processes.run([sys.executable,'-c',script],env=env,capture_output=True,text=True)
+    assert result.returncode==0,result.stderr
+
+
+def test_lock_attribution_does_not_materialize_python_frames(tmp_path):
+    probe=Path(__file__).with_name('sitecustomize.py').resolve()
+    script=f'''import runpy,sys
+space=runpy.run_path({str(probe)!r})
+lock=space['TimedLock']()
+original=sys._getframe
+seen=[]
+def inspect(depth=0):
+ caller=original(1)
+ if caller.f_code.co_name=='acquire' and caller.f_code.co_filename=={str(probe)!r}: seen.append(True)
+ return original(depth+1)
+sys._getframe=inspect
+try:
+ with lock: pass
+finally: sys._getframe=original
+assert not seen,seen
 '''
     env=dict(os.environ,LDR_RUN_CHILD='1',LDR_HOTPATH_OUT=str(tmp_path),PYTHONPATH=str(probe.parent))
     result=processes.run([sys.executable,'-c',script],env=env,capture_output=True,text=True)

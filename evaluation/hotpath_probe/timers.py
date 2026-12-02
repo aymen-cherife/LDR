@@ -16,7 +16,7 @@ class Exclusive:
         stack = getattr(self.local, 'stack', None)
         if stack is None:
             stack = self.local.stack = []
-        frame = [self.clock(), 0]
+        frame = [self.clock(), 0, name]
         stack.append(frame)
         try:
             yield

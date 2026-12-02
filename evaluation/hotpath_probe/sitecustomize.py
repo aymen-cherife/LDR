@@ -175,17 +175,20 @@ if OUT and (PROGRAM or SUPERVISOR):
             client.connection = ConnectionProbe(client.connection)
         _Client.__init__ = client_init
         original_lock = call_stream.RLock
+        lock_labels = {
+            who + '.CallStream.' + method: label
+            for who in ('recording', 'flusher')
+            for method, label in (('start', '.start.lock'), ('add_cost', '.cost.lock'),
+                                  ('add_sizes', '.sizes.lock'), ('flush', '.rows.lock'))
+        }
         class TimedLock:
             def __init__(self):
                 self.lock = original_lock()
                 self.local = threading.local()
             def acquire(self, *args, **kwargs):
-                site = sys._getframe(1)
-                if site.f_code.co_name == '__enter__' and site.f_globals is globals():
-                    site = site.f_back
-                owner = site.f_code.co_name if site is not None and site.f_globals is vars(call_stream) else None
-                label = {'start': '.start.lock', 'add_cost': '.cost.lock',
-                         'add_sizes': '.sizes.lock', 'flush': '.rows.lock'}.get(owner, '.lock')
+                timers = getattr(clock.local, 'stack', ())
+                owner = timers[-1][2] if timers else None
+                label = lock_labels.get(owner, '.lock')
                 with clock.measure(role() + label + '.wait'):
                     ok = self.lock.acquire(*args, **kwargs)
                 if ok:

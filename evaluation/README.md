@@ -154,3 +154,7 @@ Cost and size publication lock bodies are partitioned as `cost.lock.*` and
 `_charge`, `add_cost`, `_collect_rows` and row setup/registration. Report
 recording-thread publication and all exposed waits alongside flusher merging;
 never count the same wait and background work twice in program wall.
+
+Lock attribution reads the existing named timer stack and a cached label map;
+it neither materializes Python frames nor allocates a label dictionary per
+acquisition. Pair comparisons use the same probe revision on both commits.
