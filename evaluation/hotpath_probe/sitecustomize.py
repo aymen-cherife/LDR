@@ -67,6 +67,9 @@ if OUT and (PROGRAM or SUPERVISOR):
                      '_caller_receiver', '_matching_stack', '_close',
                      '_timing_parent', '_finish_timing', '_charge'):
             wrap(tracer.Recorder, name, 'Recorder.' + name)
+        from ldr.previous import Previous
+        wrap(Previous, 'covers', 'Previous.covers')
+        wrap(tracer.Recorder, '_resumed', 'Recorder._resumed')
         wrap(tracer.CallTiming, 'snapshot', 'timing.snapshot')
         wrap(tracer, '_push_stack', 'stack.push')
         sizes = '_take_sizes' if hasattr(tracer.Recorder, '_take_sizes') else '_send_sizes'
@@ -237,6 +240,17 @@ if OUT and (PROGRAM or SUPERVISOR):
     else:
         import sqlite3
         from ldr.sqlite_store import TraceStore
+        from ldr.previous import Comparison
+        original_record = Comparison.record
+        def comparison_record(self, fingerprints):
+            with clock.measure("supervisor.Comparison.record"):
+                return original_record(self, fingerprints)
+        Comparison.record = comparison_record
+        original_fingerprints = TraceStore._append_fingerprints
+        def append_fingerprints(self, *args, **kwargs):
+            with clock.measure("supervisor.fingerprint_rows"):
+                return original_fingerprints(self, *args, **kwargs)
+        TraceStore._append_fingerprints = append_fingerprints
         append = TraceStore.append_stream
         def append_stream(self, worker, rows, fingerprints=(), sizes=()):
             start, cpu = perf_counter_ns(), thread_time_ns()

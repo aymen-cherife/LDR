@@ -133,7 +133,7 @@ frame=object()
 entry=Node(name='recorded')
 entry.__dict__['_fid']=id(frame)
 tracer._push_stack(entry,'address',())
-assert tracer.Recorder([])._matching_stack(frame)==((),entry)
+assert tracer.Recorder([])._matching_stack(frame)==((),entry,None)
 assert space['clock'].rows['recording.stack.push'][0]==1
 tracer._stack.set(())
 '''
@@ -207,3 +207,17 @@ assert not seen,seen
     env=dict(os.environ,LDR_RUN_CHILD='1',LDR_HOTPATH_OUT=str(tmp_path),PYTHONPATH=str(probe.parent))
     result=processes.run([sys.executable,'-c',script],env=env,capture_output=True,text=True)
     assert result.returncode==0,result.stderr
+
+
+@pytest.mark.parametrize('supervisor', [False, True])
+def test_probe_times_root_comparison_in_its_own_process(tmp_path, supervisor):
+    probe = Path(__file__).with_name('sitecustomize.py').resolve()
+    setup = "sys.orig_argv=['python','-m','ldr.supervisor','--run']" if supervisor else ''
+    call = "Comparison(Previous('old',{}),{},None).record([(1,'address',None,'f',None,[],None,b'x','same')])" if supervisor else "Previous('old',{},roots={'root'}).covers('root/child')"
+    label = 'supervisor.Comparison.record' if supervisor else 'recording.Previous.covers'
+    script = f"import sys,runpy\n{setup}\nspace=runpy.run_path({str(probe)!r})\nfrom ldr.previous import Previous,Comparison\n{call}\nassert space['clock'].rows[{label!r}][0]==1\n"
+    env = dict(os.environ, LDR_HOTPATH_OUT=str(tmp_path), PYTHONPATH=str(probe.parent))
+    if supervisor: env.pop('LDR_RUN_CHILD', None)
+    else: env['LDR_RUN_CHILD']='1'
+    result = processes.run([sys.executable,'-c',script],env=env,capture_output=True,text=True)
+    assert result.returncode == 0, result.stderr

@@ -128,9 +128,9 @@ class Previous:
         self.functions = functions
         self.roots = frozenset(roots) if roots is not None else None
 
-    def covers(self, frame_id: str) -> bool:
+    def covers(self, frame_id: str, root=None) -> bool:
         """Whether this call is in the part of the previous run that is compared."""
-        return self.roots is None or root_of(frame_id) in self.roots
+        return self.roots is None or (root if root is not None else root_of(frame_id)) in self.roots
 
     def signature(self, frame_id: str):
         entry = self.table.get(frame_id)
@@ -203,13 +203,14 @@ class Comparison:
         self.last_address = None
 
     def record(self, fingerprints):
-        for _, address, _, function, _, _, _, _, verdict in fingerprints:
+        for row in fingerprints:
+            address, function, verdict = row[1], row[3], row[8]
             self.last_address = address
             if verdict is None:
                 continue
             if verdict != "new":
                 self.seen.add(address)
-            root = root_of(address) if self.tests is not None else None
+            root = (row[9] if len(row) > 9 and row[9] is not None else root_of(address)) if self.tests is not None else None
             by_function = self.counts.setdefault(root, {})
             key = (function, verdict)
             by_function[key] = by_function.get(key, 0) + 1

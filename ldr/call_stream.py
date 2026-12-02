@@ -326,7 +326,7 @@ class CallStream:
         return_value=None,
         shape=None,
         input_changes=None,
-        *, sizes=(),
+        *, sizes=(), root=None,
     ):
         with self.lock:
             # Pending and in-flight calls share the existing one-batch allowance.
@@ -355,10 +355,10 @@ class CallStream:
                         )
             self.redacted += redacted
 
-            state = self._compare(frame_id, signature, comparable)
+            state = self._compare(frame_id, signature, comparable, root)
             self.pending_fp.append(
                 (ordinal, frame_id, parent, function, error_type, parts,
-                 None if comparable else "uncomparable", signature, state)
+                 None if comparable else "uncomparable", signature, state, root)
             )
             if sizes:
                 self.add_sizes(ordinal, sizes)
@@ -476,13 +476,13 @@ class CallStream:
                 with self.boundaries.lock:
                     self.boundaries._flush()
 
-    def _compare(self, frame_id, signature, comparable):
+    def _compare(self, frame_id, signature, comparable, root=None):
         """Compare one finished call with the previous run's call at the same address.
 
         Its verdict is sent with the call and also determines which calls keep detail.
         """
         previous = self.previous
-        if previous is None or not previous.covers(frame_id):
+        if previous is None or not previous.covers(frame_id, root):
             return None
         known = previous.signature(frame_id)
         if known is None:

@@ -273,3 +273,8 @@ and merges every increment. A drain takes exactly the copied prefix; later
 appends stay for the next drain. Size metadata is snapshotted on publication
 and merged in call-completion order, together with its call's fingerprints.
 The one-batch call allowance is unchanged.
+
+Call comparison carries the entry test root through task-local ancestry and
+generator suspension. Completed calls transport that private metadata to the
+supervisor; stored records keep their existing representation. Legacy rows and
+script addresses retain address-based root lookup.

@@ -497,7 +497,8 @@ class TraceStore:
         records = []
         lookup = []
         run_id = self.run_id
-        for ordinal, frame_id, parent, function, error, parts, reference, signature, verdict in fingerprints:
+        for row in fingerprints:
+            ordinal, frame_id, parent, function, error, parts, reference, signature, verdict = row[:9]
             records.append(
                 (run_id, worker, ordinal, frame_id, parent, function, error, reference,
                  signature, marshal.dumps(parts), verdict)

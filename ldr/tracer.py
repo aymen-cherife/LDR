@@ -14,7 +14,7 @@ import sys
 from _thread import get_ident
 from dataclasses import dataclass, field
 from itertools import count
-from weakref import ref
+from weakref import ref, WeakKeyDictionary
 from time import perf_counter_ns
 
 from contextlib import nullcontext
@@ -24,6 +24,7 @@ from .node import Node, capture, capture_error, capture_state, is_secret_name, r
 from .redact import redact, same_text_policy, text_policy
 from .structure import type_label
 from .timing import CallTiming
+from .previous import root_of
 
 
 _RECEIVERS = ("self", "cls")
@@ -93,10 +94,16 @@ _stack: contextvars.ContextVar[tuple] = contextvars.ContextVar(
 )
 
 
-def _push_stack(entry, address, stack):
+_INHERIT_ROOT = object()
+_suspended_roots = WeakKeyDictionary()
+
+
+def _push_stack(entry, address, stack, root=_INHERIT_ROOT):
     # A copied task context can outlive a closed streaming call. Keep its
     # causal address with that context, not in the active-address registry.
-    _stack.set(((entry, address), stack))
+    if root is _INHERIT_ROOT:
+        root = stack[0][2] if stack else (root_of(address) if "::" in address else None)
+    _stack.set(((entry, address, root), stack))
 
 
 def _mark_handled(node: Node) -> None:
@@ -498,7 +505,7 @@ class Recorder:
             seen = self._root_counts
             base = self._test_root
         else:
-            parent, base = parent
+            parent, base = parent[0], parent[1]
             if isinstance(parent, _Shadow):
                 if parent.seen is None:
                     parent.seen = {}
@@ -687,6 +694,9 @@ class Recorder:
                 frames.append(saved)
             frames.reverse()
             entries = [saved[0] for saved in frames if self._entry_fid(saved[0]) == fid]
+            roots = _suspended_roots.get(self)
+            if roots is not None:
+                roots.pop(fid, None)
             suspended = self.suspended.pop(fid, None)
             if suspended is not None:
                 entries.append(suspended)
@@ -849,7 +859,7 @@ class Recorder:
         matched = self._matching_stack(frame)
         if matched is None:
             return
-        _, entry = matched
+        entry = matched[1]
         if not isinstance(entry, Node) or not self._focus_matches(
             entry.frame_id, self._entry_segment(entry)
         ):
@@ -882,7 +892,7 @@ class Recorder:
                 raise
             self._callback_failed(code, 'LINE', error, sys._getframe(1))
 
-    def _matching_stack(self, frame) -> tuple[tuple, Node | _Shadow] | None:
+    def _matching_stack(self, frame, suspend=False) -> tuple[tuple, Node | _Shadow, str | None] | None:
         stack = _stack.get()
         original = stack
         fid = id(frame)
@@ -892,7 +902,10 @@ class Recorder:
             if self._entry_fid(entry) == fid:
                 if stack is not original:
                     self.truncated = True
-                return parent, entry
+                root = saved[2]
+                if suspend:
+                    _suspended_roots.setdefault(self, {})[fid] = root
+                return parent, entry, root
             stack = parent
         return None
 
@@ -904,7 +917,7 @@ class Recorder:
             self._receivers.pop(id(frame), None)
             self._mutable_evidence.pop(id(frame), None)
             return
-        parent_stack, entry = matched
+        parent_stack, entry, root = matched
         node_retained = isinstance(entry, Node)
         if isinstance(timing, tuple) and (node_retained or error is not None):
             timing = timing[0].snapshot(timing[1], complete=True)
@@ -949,7 +962,7 @@ class Recorder:
                 return_value,
                 shape_of(return_value) if error is None else None,
                 changes,
-                sizes=self._take_sizes(frame),
+                sizes=self._take_sizes(frame), root=root,
             )
 
         if isinstance(entry, _Shadow):
@@ -1022,10 +1035,10 @@ class Recorder:
                 timing.pause(perf_counter_ns())
             if code in self._deep_codes:
                 self.call_stream.record_deep(frame, None, "yield")
-            matched = self._matching_stack(frame)
+            matched = self._matching_stack(frame, True)
             if matched is None:
                 return
-            parent_stack, entry = matched
+            parent_stack, entry, root = matched
             self.suspended[id(frame)] = entry
             _stack.set(parent_stack)
         except BaseException as error:
@@ -1065,7 +1078,12 @@ class Recorder:
             timing.resume(perf_counter_ns(), self._timing_parent(frame))
         entry = self.suspended.pop(fid, None)
         if entry is not None:
-            _push_stack(entry, self._entry_frame_id(entry), _stack.get())
+            address = self._entry_frame_id(entry)
+            roots = _suspended_roots.get(self)
+            root = roots.pop(fid, _INHERIT_ROOT) if roots is not None else _INHERIT_ROOT
+            if root is _INHERIT_ROOT:
+                root = root_of(address) if "::" in address else None
+            _push_stack(entry, address, _stack.get(), root)
 
     def _on_unwind(self, code, offset, exc):
         try:
@@ -1201,6 +1219,7 @@ class Recorder:
                 if timing is not None:
                     self._set_node_timing(entry, timing.snapshot(stopped, complete=False))
         self.suspended.clear()
+        _suspended_roots.pop(self, None)
         self._addresses.clear()
         self._timings.clear()
         self._immutable_inputs.clear()
