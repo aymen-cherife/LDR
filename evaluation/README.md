@@ -142,3 +142,9 @@ commits, so moving it out of `_finish_timing` cannot manufacture a phase saving.
 `stack.push` times the stack-update helper without wrapping any monitoring
 callback. Before that helper existed, its inline push cannot be isolated by
 this probe; report that absence rather than treating it as zero.
+
+The hot-path probe partitions CallStream.start lock wait/hold into
+`start.lock.wait` and `start.lock.hold`. Parent lookup inside the lock belongs
+to that hold bucket, not to the exclusive CallStream.start row. Include the
+start hold and recorder-side proof/argument/timing work in parent comparisons.
+This partitions existing timers; it does not add a timer per lock.

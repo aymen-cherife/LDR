@@ -142,3 +142,22 @@ tracer._stack.set(())
     result = processes.run([sys.executable, '-c', script], env=env,
                            capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_stream_start_lock_body_is_separate_from_other_lock_bodies(tmp_path):
+    probe=Path(__file__).with_name('sitecustomize.py').resolve()
+    script=f'''import runpy
+from types import SimpleNamespace
+space=runpy.run_path({str(probe)!r})
+from ldr.call_stream import CallStream
+store=SimpleNamespace(reference_run=None,capture_boundaries=False,capture_lines=False,remote=False)
+stream=CallStream(store,'main')
+stream.start(SimpleNamespace(f_back=None),1,'function',{{}},None,detail=False)
+assert space['clock'].rows['recording.start.lock.hold'][0]==1
+assert space['clock'].rows.get('recording.lock.hold',[0])[0]==0
+with stream.lock: pass
+assert space['clock'].rows['recording.lock.hold'][0]==1
+'''
+    env=dict(os.environ,LDR_RUN_CHILD='1',LDR_HOTPATH_OUT=str(tmp_path),PYTHONPATH=str(probe.parent))
+    result=processes.run([sys.executable,'-c',script],env=env,capture_output=True,text=True)
+    assert result.returncode==0,result.stderr

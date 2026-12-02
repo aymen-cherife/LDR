@@ -178,11 +178,17 @@ if OUT and (PROGRAM or SUPERVISOR):
                 self.lock = original_lock()
                 self.local = threading.local()
             def acquire(self, *args, **kwargs):
-                with clock.measure(role() + '.lock.wait'):
+                site = sys._getframe(1)
+                if site.f_code.co_name == '__enter__' and site.f_globals is globals():
+                    site = site.f_back
+                starting = (site is not None and site.f_globals is vars(call_stream)
+                            and site.f_code.co_name == 'start')
+                label = '.start.lock' if starting else '.lock'
+                with clock.measure(role() + label + '.wait'):
                     ok = self.lock.acquire(*args, **kwargs)
                 if ok:
                     stack = getattr(self.local, 'stack', [])
-                    timer = clock.measure(role() + '.lock.hold'); timer.__enter__()
+                    timer = clock.measure(role() + label + '.hold'); timer.__enter__()
                     stack.append(timer); self.local.stack = stack
                 return ok
             def release(self):
