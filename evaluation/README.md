@@ -138,3 +138,7 @@ built only after the call keeps detail (including a late failure or changed
 call). Deferred snapshots retain the original return timestamp.
 The hotpath probe times `CallTiming.snapshot` separately on both comparison
 commits, so moving it out of `_finish_timing` cannot manufacture a phase saving.
+
+`stack.push` times the stack-update helper without wrapping any monitoring
+callback. Before that helper existed, its inline push cannot be isolated by
+this probe; report that absence rather than treating it as zero.

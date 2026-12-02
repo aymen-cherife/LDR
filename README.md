@@ -253,3 +253,7 @@ first write, including startup, maintenance and reopened writers. TRUNCATE is
 connection-local; a new connection must select it again.
 A still-empty store applies incremental auto-vacuum before its schema is
 created; existing stores keep their retention-time conversion.
+
+Tasks keep their inherited causal trace address after their creator returns,
+including in streaming recording. Active call-address entries are still removed
+at close; copied contexts retain the address text they need.

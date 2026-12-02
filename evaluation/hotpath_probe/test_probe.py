@@ -121,3 +121,24 @@ assert space['clock'].rows['recording.timing.snapshot'][0]==1
     result = processes.run([sys.executable, '-c', script], env=env,
                            capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_probe_times_stack_push_without_wrapping_a_callback(tmp_path):
+    probe = Path(__file__).with_name('sitecustomize.py').resolve()
+    script = f'''import runpy
+space=runpy.run_path({str(probe)!r})
+from ldr import tracer
+from ldr.node import Node
+frame=object()
+entry=Node(name='recorded')
+entry.__dict__['_fid']=id(frame)
+tracer._push_stack(entry,'address',())
+assert tracer.Recorder([])._matching_stack(frame)==((),entry)
+assert space['clock'].rows['recording.stack.push'][0]==1
+tracer._stack.set(())
+'''
+    env = dict(os.environ, LDR_RUN_CHILD='1', LDR_HOTPATH_OUT=str(tmp_path),
+               PYTHONPATH=str(probe.parent))
+    result = processes.run([sys.executable, '-c', script], env=env,
+                           capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

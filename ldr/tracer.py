@@ -86,9 +86,15 @@ class _Shadow:
     preserve_children: bool = False
 
 
-_stack: contextvars.ContextVar[tuple[Node | _Shadow, ...]] = contextvars.ContextVar(
+_stack: contextvars.ContextVar[tuple[tuple[Node | _Shadow, str], ...]] = contextvars.ContextVar(
     "ldr_stack", default=()
 )
+
+
+def _push_stack(entry, address, stack):
+    # A copied task context can outlive a closed streaming call. Keep its
+    # causal address with that context, not in the active-address registry.
+    _stack.set(stack + ((entry, address),))
 
 
 def _mark_handled(node: Node) -> None:
@@ -484,13 +490,13 @@ class Recorder:
             seen = self._root_counts
             base = self._test_root
         else:
+            parent, base = parent
             if isinstance(parent, _Shadow):
                 if parent.seen is None:
                     parent.seen = {}
                 seen = parent.seen
             else:
                 seen = parent.__dict__.setdefault("_seen", {})
-            base = self._entry_frame_id(parent)
         number = seen.get(key, 0) + 1
         seen[key] = number
         root_test = parent is None and code is self._test_code and number == 1 and base
@@ -556,11 +562,11 @@ class Recorder:
     def _entry_frame_id(self, entry: Node | _Shadow) -> str:
         return self._addresses[entry.address] if isinstance(entry, _Shadow) else entry.frame_id
 
-    def _attach(self, node: Node, stack: tuple[Node | _Shadow, ...]) -> None:
+    def _attach(self, node: Node, stack: tuple[tuple[Node | _Shadow, str], ...]) -> None:
         if not stack:
             self.roots.append(node)
         else:
-            stack[-1].children.append(node)
+            stack[-1][0].children.append(node)
 
     def _focus_matches(self, frame_id: str, segment: str) -> bool:
         if not self.focus_frame:
@@ -655,7 +661,7 @@ class Recorder:
         try:
             fid = id(frame)
             stack = _stack.get()
-            entries = [entry for entry in stack if self._entry_fid(entry) == fid]
+            entries = [saved[0] for saved in stack if self._entry_fid(saved[0]) == fid]
             suspended = self.suspended.pop(fid, None)
             if suspended is not None:
                 entries.append(suspended)
@@ -666,9 +672,9 @@ class Recorder:
                     if isinstance(entry, (Node, _Shadow)) and self._entry_fid(entry) == fid:
                         entries.append(entry)
                 traceback = traceback.tb_next
-            parent_stack = tuple(entry for entry in stack if self._entry_fid(entry) != fid)
+            parent_stack = tuple(saved for saved in stack if self._entry_fid(saved[0]) != fid)
             _stack.set(parent_stack)
-            children = parent_stack[-1].children if parent_stack else self.roots
+            children = parent_stack[-1][0].children if parent_stack else self.roots
             for entry in entries:
                 if isinstance(entry, _Shadow):
                     self._addresses.pop(entry.address, None)
@@ -718,7 +724,7 @@ class Recorder:
             if not self.build_tree:
                 entry = self._new_shadow(code, frame, frame_id)
                 self._start_capture(code, frame, frame_id, identity, at)
-                _stack.set(stack + (entry,))
+                _push_stack(entry, self._addresses[frame_id], stack)
                 return
             focused = self._focus_matches(frame_id, segment)
             entry = self._new_node(code, frame, frame_id, detailed=focused)
@@ -728,7 +734,7 @@ class Recorder:
             if focused:
                 self.inspection_matches += 1
             self._start_capture(code, frame, frame_id, identity, at, entry)
-            _stack.set(stack + (entry,))
+            _push_stack(entry, frame_id, stack)
         except BaseException as error:
             kind = type(error)
             if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
@@ -848,16 +854,16 @@ class Recorder:
                 raise
             self._callback_failed(code, 'LINE', error, sys._getframe(1))
 
-    def _matching_stack(self, frame) -> tuple[tuple[Node | _Shadow, ...], Node | _Shadow] | None:
+    def _matching_stack(self, frame) -> tuple[tuple[tuple[Node | _Shadow, str], ...], Node | _Shadow] | None:
         stack = _stack.get()
         if not stack:
             return None
         fid = id(frame)
-        entry = stack[-1]
+        entry = stack[-1][0]
         if self._entry_fid(entry) == fid:
             return stack[:-1], entry
         for index in range(len(stack) - 2, -1, -1):
-            entry = stack[index]
+            entry = stack[index][0]
             if self._entry_fid(entry) == fid:
                 if index != len(stack) - 1:
                     self.truncated = True
@@ -1033,7 +1039,7 @@ class Recorder:
             timing.resume(perf_counter_ns(), self._timing_parent(frame))
         entry = self.suspended.pop(fid, None)
         if entry is not None:
-            _stack.set(_stack.get() + (entry,))
+            _push_stack(entry, self._entry_frame_id(entry), _stack.get())
 
     def _on_unwind(self, code, offset, exc):
         try:
