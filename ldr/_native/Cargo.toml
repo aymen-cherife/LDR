@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 [dependencies]
 pyo3 = { version = "0.23.5", features = ["extension-module"] }
 blake2 = "0.10.6"
-fancy-regex = "0.14"
+aho-corasick = "1"
 regex = "1"
 rustc-hash = "2"
 

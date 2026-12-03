@@ -1,5 +1,4 @@
 """Prototype boundary for nodes the native reader cannot yet encode exactly."""
-import re
 import functools,decimal,datetime,types,abc,enum
 SPECIAL_TYPES=(functools.partial,types.MethodType,types.FunctionType,types.BuiltinFunctionType,decimal.Decimal,datetime.date,datetime.time,datetime.datetime,datetime.timedelta,type,abc.ABCMeta,range,type(Ellipsis),type(NotImplemented))
 from . import redact
@@ -76,10 +75,9 @@ class Reader:
     def refresh(self):
         token=redact.text_policy()
         if self.core is None or not redact.same_text_policy(self.token) or self.fast_min!=fp.FAST_PATH_MIN:
-            patterns=[('(?i)' if pattern.flags & re.IGNORECASE and not pattern.pattern.startswith('(?i)') else '')+pattern.pattern for _,pattern,_ in redact._SHAPES]
             self.core=self.module.ReaderCore(fp._TMP_PREFIXES,
                 [s.encode('utf8','surrogatepass') for s,_ in redact._environment[0]],
-                [(s.encode('utf8','surrogatepass'),len(s)>=8) for s in redact._argv_secrets[1]],patterns,Fallback(),SPECIAL_TYPES,ENUM_META,DICT_GETTER,fp.FAST_PATH_MIN,fp._TMP_FOLD)
+                [(s.encode('utf8','surrogatepass'),len(s)>=8) for s in redact._argv_secrets[1]],redact._ALL_MARKERS,Fallback(),SPECIAL_TYPES,ENUM_META,DICT_GETTER,fp.FAST_PATH_MIN,fp._TMP_FOLD)
             self.token=token
             self.fast_min=fp.FAST_PATH_MIN
     def walk(self,value,budget=None,partial_ok=True):

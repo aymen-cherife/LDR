@@ -251,3 +251,16 @@ def test_pygments_token_type_native_parity():
     from pygments.token import Token
     result = parity(reader(), Token.Name.Function)
     assert result['delegated_by_type'].get('pygments.token._TokenType', 0) == 0
+
+
+def test_string_router_uses_oracle_markers(monkeypatch):
+    from ldr import redact
+
+    # A marker requests a Python policy decision, even when that decision
+    # permits the text. A new reader must use the oracle's full vocabulary.
+    monkeypatch.setattr(redact, "_ALL_MARKERS", (*redact._ALL_MARKERS, "one-more-hint"))
+    engine = reader()
+    for marker in redact._ALL_MARKERS:
+        sample = "before" + marker.upper() + "after"
+        assert parity(engine, sample)["delegated"] == 1
+    assert parity(engine, "ordinary words")["delegated"] == 0

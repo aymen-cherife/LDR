@@ -68,7 +68,7 @@ impl ReaderCore {
         prefixes: Vec<String>,
         secrets: Vec<Vec<u8>>,
         arguments: Vec<(Vec<u8>, bool)>,
-        patterns: Vec<String>,
+        markers: Vec<String>,
         fallback: Py<PyAny>,
         special: Vec<Py<PyAny>>,
         enum_meta: Py<PyAny>,
@@ -88,7 +88,7 @@ impl ReaderCore {
                 .ok_or_else(|| PyValueError::new_err("missing dictionary getter"))?
         };
         Ok(Self {
-            policy: Policy::new(prefixes, secrets, arguments, patterns, fold_temp_hints)
+            policy: Policy::new(prefixes, secrets, arguments, markers, fold_temp_hints)
                 .map_err(PyValueError::new_err)?,
             fallback,
             special,
@@ -392,9 +392,8 @@ impl ReaderCore {
                                 }
                                 None => delegate = Some((obj, target)),
                                 Some(false) => {
-                                    let (bytes, count) = self.policy.normalize(&data);
-                                    normalized += count;
-                                    text(&mut self.buffers[target], b's', &bytes);
+                                    // Possible temp paths already went to Python.
+                                    text(&mut self.buffers[target], b's', &data);
                                 }
                             }
                         } else if self.special.iter().any(|t| t.as_ptr() == kind.cast()) {
