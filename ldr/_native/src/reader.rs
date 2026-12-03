@@ -24,7 +24,7 @@ enum Task {
     Leave(usize),
     Sequence(*mut ffi::PyObject, isize, isize, bool, usize),
     Dict(*mut ffi::PyObject, isize, usize, isize, isize),
-    Field(Option<Arc<Vec<u8>>>, *mut ffi::PyObject, usize),
+    Field(Option<usize>, *mut ffi::PyObject, usize),
     Resume(Py<PyAny>, usize),
     Set(*mut ffi::PyObject, isize, Vec<usize>, usize, bool, isize),
 }
@@ -53,12 +53,15 @@ pub struct ReaderCore {
     fast_min: usize,
     string_buffer: Vec<u8>,
     buffers: Vec<Vec<u8>>,
-    names: HashMap<usize, (Py<PyAny>, Arc<Vec<u8>>)>,
-    fields: Vec<(Option<Arc<Vec<u8>>>, *mut ffi::PyObject)>,
+    // The arena owns the encoded names even if a watched class is replaced
+    // while a Python fallback has an object's remaining fields on the stack.
+    names: HashMap<usize, (Py<PyAny>, usize)>,
+    field_names: Vec<(Vec<u8>, bool)>,
+    fields: Vec<(Option<usize>, *mut ffi::PyObject)>,
     dict_buffer: Vec<(*mut ffi::PyObject, *mut ffi::PyObject)>,
     tasks: Vec<Task>,
     active: HashMap<usize, usize>,
-    secret_names: HashMap<usize, (Arc<Vec<u8>>, bool)>,
+    layout_names: HashMap<usize, (Arc<Vec<u8>>, usize)>,
     delegations: HashMap<usize, (Py<PyAny>, usize)>,
 }
 #[pymethods]
@@ -102,7 +105,8 @@ impl ReaderCore {
             dict_buffer: Vec::new(),
             tasks: Vec::new(),
             active: HashMap::default(),
-            secret_names: HashMap::default(),
+            layout_names: HashMap::default(),
+            field_names: Vec::new(),
             delegations: HashMap::default(),
         })
     }
@@ -133,6 +137,24 @@ impl ReaderCore {
     }
 }
 impl ReaderCore {
+    fn add_name(&mut self, name: &[u8]) -> usize {
+        let mut prefix = Vec::with_capacity(9 + name.len());
+        text(&mut prefix, b'n', name);
+        let index = self.field_names.len();
+        self.field_names.push((prefix, self.policy.secret_name(name)));
+        index
+    }
+
+    fn layout_name(&mut self, name: &Arc<Vec<u8>>) -> usize {
+        let key = Arc::as_ptr(name) as usize;
+        if let Some((_, index)) = self.layout_names.get(&key) {
+            return *index;
+        }
+        let index = self.add_name(name);
+        self.layout_names.insert(key, (name.clone(), index));
+        index
+    }
+
     fn run(
         &mut self,
         py: Python<'_>,
@@ -151,11 +173,10 @@ impl ReaderCore {
         let mut status = "complete".to_string();
         let mut partial = false;
         let mut immutable = true;
-        for b in &mut self.buffers {
-            b.clear()
-        }
         if self.buffers.is_empty() {
-            self.buffers.push(Vec::new())
+            self.buffers.push(Vec::new());
+        } else {
+            self.buffers[0].clear();
         }
         let mut next_buffer = 1;
         let mut keepers = Vec::<Py<PyAny>>::new();
@@ -163,41 +184,37 @@ impl ReaderCore {
         unsafe {
             while let Some(task) = tasks.pop() {
                 let mut delegate = None;
+                // A present field falls straight through to value dispatch. The
+                // visit still happens after its name and presence tag.
+                let task = if let Task::Field(name, item, target) = task {
+                    if let Some(index) = name {
+                        let (prefix, secret) = &self.field_names[index];
+                        if !item.is_null() && *secret {
+                            status = "redacted".into();
+                            break;
+                        }
+                        self.buffers[target].extend_from_slice(prefix);
+                    } else {
+                        self.buffers[target].push(b'p');
+                    }
+                    if item.is_null() {
+                        visited += 1;
+                        if max_nodes.is_some_and(|limit| visited > limit) {
+                            status = "unknown".into();
+                            break;
+                        }
+                        self.buffers[target].push(b'u');
+                        continue;
+                    }
+                    self.buffers[target].push(b'v');
+                    Task::Value(item, target)
+                } else {
+                    task
+                };
                 match task {
+                    Task::Field(..) => unreachable!(),
                     Task::Leave(address) => {
                         active.remove(&address);
-                    }
-                    Task::Field(name, item, target) => {
-                        if let Some(ref name) = name {
-                            if !item.is_null() {
-                                let key = Arc::as_ptr(name) as usize;
-                                let secret = if let Some((_, found)) = self.secret_names.get(&key) {
-                                    *found
-                                } else {
-                                    let found = self.policy.secret_name(&name);
-                                    self.secret_names.insert(key, (name.clone(), found));
-                                    found
-                                };
-                                if secret {
-                                    status = "redacted".into();
-                                    break;
-                                }
-                            }
-                            text(&mut self.buffers[target], b'n', name);
-                        } else {
-                            self.buffers[target].push(b'p')
-                        }
-                        if item.is_null() {
-                            visited += 1;
-                            if max_nodes.is_some_and(|limit| visited > limit) {
-                                status = "unknown".into();
-                                break;
-                            }
-                            self.buffers[target].push(b'u')
-                        } else {
-                            self.buffers[target].push(b'v');
-                            tasks.push(Task::Value(item, target))
-                        }
                     }
                     Task::Sequence(obj, index, count, tuple, target) => {
                         if index < (if tuple { count } else { ffi::PyList_Size(obj) }) {
@@ -300,7 +317,9 @@ impl ReaderCore {
                             let child = next_buffer;
                             next_buffer += 1;
                             if child == self.buffers.len() {
-                                self.buffers.push(Vec::new())
+                                self.buffers.push(Vec::new());
+                            } else {
+                                self.buffers[child].clear();
                             }
                             parts.push(child);
                             tasks.push(Task::Set(obj, pos, parts, target, frozen, expected));
@@ -547,6 +566,8 @@ impl ReaderCore {
                                     if let Some(depth) = active.get(&address) {
                                         self.buffers[target].push(b'@');
                                         size(&mut self.buffers[target], active.len() - depth);
+                                        state.clear();
+                                        self.dict_buffer = state;
                                         continue;
                                     }
                                     immutable = false;
@@ -560,13 +581,13 @@ impl ReaderCore {
                                                 .tuple_names
                                                 .as_ref()
                                                 .filter(|names| names.len() == count as usize)
-                                                .map(|names| names[i as usize].clone());
+                                                .map(|names| self.layout_name(&names[i as usize]));
                                             fields.push((name, ffi::PyTuple_GetItem(obj, i)));
                                         }
                                     }
                                     for (name, offset) in &layout.slots {
                                         fields.push((
-                                            Some(name.clone()),
+                                            Some(self.layout_name(name)),
                                             *(obj.cast::<u8>().offset(*offset)
                                                 as *mut *mut ffi::PyObject),
                                         ))
@@ -578,17 +599,15 @@ impl ReaderCore {
                                             let name = if let Some((_, name)) =
                                                 self.names.get(&(key as usize))
                                             {
-                                                name.clone()
+                                                *name
                                             } else {
                                                 let name = Bound::from_borrowed_ptr(py, key);
-                                                let bytes = Arc::new(
-                                                    unicode::payload(py, &name)?.into_owned(),
-                                                );
+                                                let index = self.add_name(&unicode::payload(py, &name)?);
                                                 self.names.insert(
                                                     key as usize,
-                                                    (name.unbind(), bytes.clone()),
+                                                    (name.unbind(), index),
                                                 );
-                                                bytes
+                                                index
                                             };
                                             fields.push((Some(name), item));
                                         }

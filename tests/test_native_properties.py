@@ -264,3 +264,21 @@ def test_string_router_uses_oracle_markers(monkeypatch):
         sample = "before" + marker.upper() + "after"
         assert parity(engine, sample)["delegated"] == 1
     assert parity(engine, "ordinary words")["delegated"] == 0
+
+
+def test_field_prefixes_and_visits_at_every_stop():
+    class Slots:
+        __slots__ = ("absent", "flag", "integer", "number", "__dict__")
+
+    value = Slots()
+    value.flag = False
+    value.integer = 2**100
+    value.number = -0.0
+    value.extra = [value, None, 0, 1, True]
+    engine = reader()
+    for limit in range(13):
+        parity(engine, value, limit)
+    value.api_key = "hidden"
+    parity(engine, value)
+    del value.api_key
+    parity(engine, value)
