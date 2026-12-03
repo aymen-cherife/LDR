@@ -282,3 +282,14 @@ def test_field_prefixes_and_visits_at_every_stop():
     parity(engine, value)
     del value.api_key
     parity(engine, value)
+
+
+def test_exact_opaque_builtin_layouts_need_no_python_handoff():
+    import threading
+
+    engine = reader()
+    for value in (threading.RLock(), threading.Lock(), iter([]), iter(()),
+                  iter(""), iter({}.items()), (n for n in ()), zip(), enumerate(())):
+        for partial_ok in (False, True):
+            result = parity(engine, [value], partial_ok=partial_ok)
+            assert result["delegated"] == 0

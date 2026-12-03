@@ -67,6 +67,27 @@ class Fallback:
 DICT_GETTER=Fallback.__dict__['__dict__']
 
 
+def _opaque_types():
+    """Prove the oracle has no fields for these exact, immutable builtin layouts."""
+    import _thread
+    from . import structure
+
+    kinds = (
+        _thread.RLock, _thread.LockType, types.GeneratorType,
+        type(iter([])), type(iter(())), type(iter("")), type(iter("é")),
+        type(iter({})), type(iter({}.items())), type(iter({}.values())),
+        enumerate, zip, filter, map,
+    )
+    result = []
+    for kind in kinds:
+        if not all(owner.__flags__ & (1 << 8) for owner in kind.__mro__):
+            continue
+        layout, _ = structure._layout(kind)
+        if layout.base is None and not layout.has_state and not layout.exception:
+            result.append((kind, layout.identity.encode("utf8", "surrogatepass")))
+    return result
+
+
 class Reader:
     def __init__(self,module):
         global fp
@@ -77,7 +98,7 @@ class Reader:
         if self.core is None or not redact.same_text_policy(self.token) or self.fast_min!=fp.FAST_PATH_MIN:
             self.core=self.module.ReaderCore(fp._TMP_PREFIXES,
                 [s.encode('utf8','surrogatepass') for s,_ in redact._environment[0]],
-                [(s.encode('utf8','surrogatepass'),len(s)>=8) for s in redact._argv_secrets[1]],redact._ALL_MARKERS,Fallback(),SPECIAL_TYPES,ENUM_META,DICT_GETTER,fp.FAST_PATH_MIN,fp._TMP_FOLD)
+                [(s.encode('utf8','surrogatepass'),len(s)>=8) for s in redact._argv_secrets[1]],redact._ALL_MARKERS,Fallback(),SPECIAL_TYPES,ENUM_META,DICT_GETTER,fp.FAST_PATH_MIN,fp._TMP_FOLD,_opaque_types())
             self.token=token
             self.fast_min=fp.FAST_PATH_MIN
     def walk(self,value,budget=None,partial_ok=True):

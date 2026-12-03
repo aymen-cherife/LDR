@@ -48,6 +48,7 @@ pub struct ReaderCore {
     policy: Policy,
     fallback: Py<PyAny>,
     special: Vec<Py<PyAny>>,
+    opaque: HashMap<usize, (Py<PyAny>, Vec<u8>)>,
     enum_meta: Py<PyAny>,
     dict_getter: usize,
     fast_min: usize,
@@ -78,6 +79,7 @@ impl ReaderCore {
         dict_getter: Py<PyAny>,
         fast_min: usize,
         fold_temp_hints: bool,
+        opaque_types: Vec<(Py<PyAny>, Vec<u8>)>,
     ) -> PyResult<Self> {
         let getter = unsafe {
             if ffi::Py_TYPE(dict_getter.as_ptr()) != std::ptr::addr_of_mut!(ffi::PyGetSetDescr_Type)
@@ -94,6 +96,11 @@ impl ReaderCore {
             policy: Policy::new(prefixes, secrets, arguments, markers, fold_temp_hints)
                 .map_err(PyValueError::new_err)?,
             fallback,
+            opaque: opaque_types.into_iter().map(|(kind, name)| {
+                let mut prefix = Vec::new();
+                text(&mut prefix, b'?', &name);
+                (kind.as_ptr() as usize, (kind, prefix))
+            }).collect(),
             special,
             enum_meta,
             dict_getter: getter,
@@ -527,6 +534,14 @@ impl ReaderCore {
                                     size(&mut self.buffers[target], count as usize);
                                     tasks.push(Task::Sequence(obj, 0, count, tuple, target));
                                 }
+                            } else if let Some((_, prefix)) = self.opaque.get(&(kind as usize)) {
+                                immutable = false;
+                                if !partial_ok {
+                                    status = "unsupported".into();
+                                    break;
+                                }
+                                partial = true;
+                                self.buffers[target].extend_from_slice(prefix);
                             } else if let Some(layout) = layout::get(
                                 py,
                                 kind,
