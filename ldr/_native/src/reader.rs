@@ -660,7 +660,7 @@ impl ReaderCore {
         self.tasks = tasks;
         self.active = active;
         let hash = digest(&self.buffers[0]);
-        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        let hex: String = crate::hex_digest(&hash);
         let result = PyDict::new(py);
         if wire {
             result.set_item("bytes", PyBytes::new(py, &self.buffers[0]))?;

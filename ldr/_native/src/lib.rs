@@ -12,6 +12,18 @@ use blake2::{
 use pyo3::{exceptions::PyTypeError, ffi, prelude::*, types::PyBytes};
 use std::collections::HashMap;
 
+/// The alphabet is ASCII, so the initialized output is always valid UTF-8.
+fn hex_digest(digest: &[u8; 16]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = [0u8; 32];
+    for (i, byte) in digest.iter().copied().enumerate() {
+        output[2 * i] = HEX[(byte >> 4) as usize];
+        output[2 * i + 1] = HEX[(byte & 15) as usize];
+    }
+    // Only the final returned string allocates; no per-byte formatting strings.
+    unsafe { String::from_utf8_unchecked(output.to_vec()) }
+}
+
 enum Task {
     Value(*mut ffi::PyObject),
     Leave(usize),
@@ -123,7 +135,7 @@ fn numeric_walk(
     hash.update(&out);
     let mut digest = [0u8; 16];
     hash.finalize_variable(&mut digest).unwrap();
-    let hex = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex = hex_digest(&digest);
     Ok((PyBytes::new(py, &out).unbind(), hex, visited))
 }
 
