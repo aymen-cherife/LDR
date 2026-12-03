@@ -36,6 +36,50 @@ fn text(out: &mut Vec<u8>, tag: u8, data: &[u8]) {
     size(out, data.len());
     out.extend_from_slice(data)
 }
+// Positional fields of tuple subclasses are immutable. Save only the wire
+// bytes, never the Python objects. Recheck every item against those bytes:
+// an address can be reused after a delegated node runs arbitrary Python.
+struct TuplePrefix {
+    wire: Vec<u8>,
+    offsets: Vec<usize>,
+}
+
+impl TuplePrefix {
+    unsafe fn ascii_item<'a>(tuple: &'a Bound<'_, PyAny>, index: usize) -> Option<&'a [u8]> {
+        let item = ffi::PyTuple_GET_ITEM(tuple.as_ptr(), index as isize);
+        if ffi::Py_TYPE(item) != std::ptr::addr_of_mut!(ffi::PyUnicode_Type)
+            || ffi::PyUnicode_IS_ASCII(item) == 0
+        {
+            return None;
+        }
+        Some(std::slice::from_raw_parts(
+            ffi::PyUnicode_DATA(item).cast(),
+            ffi::PyUnicode_GET_LENGTH(item) as usize,
+        ))
+    }
+
+    unsafe fn matches(&self, tuple: &Bound<'_, PyAny>, count: usize) -> bool {
+        self.offsets.len() == count && self.offsets.iter().enumerate().all(|(i, end)| {
+            let start = if i == 0 { 0 } else { self.offsets[i - 1] };
+            Self::ascii_item(tuple, i) == Some(&self.wire[start + 11..*end])
+        })
+    }
+
+    unsafe fn build(tuple: &Bound<'_, PyAny>, count: usize, policy: &Policy) -> Option<Self> {
+        let mut prefix = Self { wire: Vec::new(), offsets: Vec::with_capacity(count) };
+        for i in 0..count {
+            let bytes = Self::ascii_item(tuple, i)?;
+            if policy.secret(bytes) != Some(false) {
+                return None;
+            }
+            prefix.wire.extend_from_slice(b"pv");
+            text(&mut prefix.wire, b's', bytes);
+            prefix.offsets.push(prefix.wire.len());
+        }
+        Some(prefix)
+    }
+}
+
 fn digest(data: &[u8]) -> [u8; 16] {
     let mut hash = Blake2bVar::new(16).unwrap();
     hash.update(data);
@@ -186,6 +230,7 @@ impl ReaderCore {
             self.buffers[0].clear();
         }
         let mut next_buffer = 1;
+        let mut prefixes = HashMap::<usize, TuplePrefix>::default();
         let mut keepers = Vec::<Py<PyAny>>::new();
         let mut delegated_controls = HashMap::default();
         unsafe {
@@ -589,9 +634,22 @@ impl ReaderCore {
                                     active.insert(address, active.len());
                                     tasks.push(Task::Leave(address));
                                     let mut fields = std::mem::take(&mut self.fields);
+                                    let mut positional = 0;
                                     if layout.tuple {
                                         let count = ffi::PyTuple_Size(obj);
-                                        for i in 0..count {
+                                        let tuple = Bound::from_borrowed_ptr(py, obj);
+                                        let n = count as usize;
+                                        if n > 0 && layout.tuple_names.is_none()
+                                            && max_nodes.is_none_or(|limit| n <= limit.saturating_sub(visited))
+                                        {
+                                            if prefixes.get(&address).is_some_and(|p| p.matches(&tuple, n)) {
+                                                positional = n;
+                                            } else if let Some(prefix) = TuplePrefix::build(&tuple, n, &self.policy) {
+                                                prefixes.insert(address, prefix);
+                                                positional = n;
+                                            }
+                                        }
+                                        for i in positional as isize..count {
                                             let name = layout
                                                 .tuple_names
                                                 .as_ref()
@@ -629,7 +687,11 @@ impl ReaderCore {
                                     }
                                     self.dict_buffer = state;
                                     text(&mut self.buffers[target], b'O', &layout.identity);
-                                    size(&mut self.buffers[target], fields.len());
+                                    size(&mut self.buffers[target], fields.len() + positional);
+                                    if positional != 0 {
+                                        self.buffers[target].extend_from_slice(&prefixes[&address].wire);
+                                        visited += positional;
+                                    }
                                     for (name, item) in fields.drain(..).rev() {
                                         tasks.push(Task::Field(name, item, target));
                                     }

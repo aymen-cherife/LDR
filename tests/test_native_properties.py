@@ -293,3 +293,24 @@ def test_exact_opaque_builtin_layouts_need_no_python_handoff():
         for partial_ok in (False, True):
             result = parity(engine, [value], partial_ok=partial_ok)
             assert result["delegated"] == 0
+
+
+def test_shared_tuple_payload_preserves_each_visit_and_its_context():
+    class Path(tuple):
+        pass
+
+    root = Path(("name", "token"))
+    child = Path(("name", "token", "child"))
+    root.children = {child}
+    child.parent = root
+    child.more = [root, child]
+    engine = reader()
+    graph = [root, child, root]
+    total = parity(engine, graph)["visited"]
+    for ceiling in range(total + 1):
+        parity(engine, graph, ceiling)
+    child.more.append("non-ASCII-é")
+    parity(engine, graph)
+    for text in ("ghp_" + "a" * 36, "/tmp/part", "\ud800", "x=y"):
+        path = Path(("name", text))
+        parity(engine, [path, path])
