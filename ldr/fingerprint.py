@@ -730,7 +730,11 @@ def _record_native_failure(error, value):
         frame = frame.f_back
     kind = type(error)
     value_kind = type(value)
-    key = (kind.__module__ + "." + kind.__qualname__, str(error), function, role,
+    from .node import capture_error
+    text = capture_error(error)
+    prefix = kind.__name__ + ": "
+    message = text[len(prefix):] if text.startswith(prefix) else text
+    key = (kind.__module__ + "." + kind.__qualname__, message, function, role,
            value_kind.__module__ + "." + value_kind.__qualname__)
     _native_failure_counts[key] = _native_failure_counts.get(key, 0) + 1
 

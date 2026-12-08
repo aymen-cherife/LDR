@@ -167,7 +167,8 @@ def select_reader(module=None):
     except BaseException as error:
         if isinstance(error,(KeyboardInterrupt,SystemExit,GeneratorExit)):
             raise
-        return None,f'native load/self-check failed: {type(error).__name__}: {error}'
+        from .node import capture_error
+        return None, 'native load/self-check failed: ' + capture_error(error)
 
 
 def _self_check(engine):

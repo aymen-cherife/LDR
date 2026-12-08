@@ -193,3 +193,18 @@ def test_failed_walk_rollback_preserves_another_threads_committed_counter(monkey
         success.result()
         failed.result()
     assert fp.STATS.tmp_normalized - before == 1
+
+
+@pytest.mark.parametrize("broken_string", (False, True))
+def test_reader_failure_message_is_safe_and_redacted(monkeypatch, broken_string):
+    secret = "ghp_" + "a" * 36
+    class BrokenMessage(ValueError):
+        def __str__(self):
+            if broken_string:
+                raise RuntimeError("cannot stringify")
+            return secret
+    monkeypatch.setattr(fp, "_native_failure_counts", {})
+    fp._record_native_failure(BrokenMessage(), [])
+    message = fp.native_failures()["entries"][0]["message"]
+    assert secret not in message
+    assert message
