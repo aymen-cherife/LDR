@@ -37,7 +37,7 @@ def test_a_normal_run_returns_the_programs_exit_code(tmp_path):
     (tmp_path / "app.py").write_text("import sys\n\n\ndef f():\n    return 1\n\n\nf()\nsys.exit(4)\n", encoding="utf-8")
     result = processes.run([sys.executable, "-m", "ldr", "run", "app.py"], cwd=tmp_path, env=ENV, capture_output=True, text=True, timeout=300)
     assert result.returncode == 4
-    state = json.loads(next((tmp_path / ".ldr" / "runs").iterdir()).joinpath("state.json").read_text(encoding="utf-8"))
+    state = json.loads(next(path / "state.json" for path in (tmp_path / ".ldr" / "runs").iterdir() if (path / "state.json").exists()).read_text(encoding="utf-8"))
     assert state["state"] == "finished" and state["pid"] and state["pid_start"]
 
 

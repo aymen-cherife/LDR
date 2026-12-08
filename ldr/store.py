@@ -164,6 +164,7 @@ def publication_error(run_id, path, error):
 def publish_result(directory, name, text, payload):
     """Save the run result before publishing its latest pointer and mirrors."""
     import sqlite3
+    from pathlib import Path
     from contextlib import closing
     import time
     run_id = payload.get("status", {}).get("run_id")
@@ -179,7 +180,7 @@ def publish_result(directory, name, text, payload):
                 started = time.time_ns()
                 database = os.path.join(directory, "traces.sqlite3")
                 if os.path.isfile(database):
-                    with closing(sqlite3.connect(database)) as connection:
+                    with closing(sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True)) as connection:
                         row = connection.execute("SELECT started_ns FROM runs WHERE id=?", (run_id,)).fetchone()
                     if row is not None:
                         started = row[0]
