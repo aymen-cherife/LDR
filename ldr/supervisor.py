@@ -189,7 +189,7 @@ def supervise(rundir: str) -> int:
             thread.start()
             pumps.append(thread)
         try:
-            state.update(state="running", program_pid=process.pid, control=f"{listener.address}|{key.hex()}")
+            state.update(state="running", program_pid=process.pid, program_identity=process_identity(process.pid), control=f"{listener.address}|{key.hex()}")
         except OSError:
             pass  # the progress thread writes the state again; the run itself must not fail over it
         threading.Thread(target=_progress, args=(state, sink, ldr_dir, started), daemon=True).start()
@@ -207,6 +207,11 @@ def supervise(rundir: str) -> int:
     for thread in pumps:
         thread.join(10)
     child_ended_at = time.time()
+    process = holder.get("process")
+    program_cpu = dict(getattr(process, "cpu_usage", {"cpu_seconds": None, "reason": "program never started"}))
+    program_cpu["identity"] = state.fields.get("program_identity")
+    program_cpu["identity_reason"] = (None if program_cpu["identity"] is not None
+                                      else "process identity was unavailable at launch")
     sink = holder.get("sink")
     run_id = None
     if sink is not None and sink.main_run:
@@ -229,6 +234,7 @@ def supervise(rundir: str) -> int:
     state.update(
         state="finished", exit_code=code, message="\n".join(said) or None, ended_at=time.time(),
         store_run_id=run_id, child_ended_at=child_ended_at, pruned_at=time.time(),
+        program_cpu=program_cpu,
     )
     return code
 

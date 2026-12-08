@@ -280,3 +280,5 @@ supervisor; stored records keep their existing representation. Legacy rows and
 script addresses retain address-based root lookup.
 
 Completed results are saved first under `.ldr/runs/<status.run_id>/last.json` and `last.txt`. The `.ldr/latest/last.json` pointer identifies the published run. The existing top-level result files mirror that run. Publication is serialized and ordered by the stored run start time. Machine facts attach to their owning run ID. Publication errors report the run ID, path and OS error through the waiting command, while preserving the program exit code.
+
+The run CPU fact uses a monotonic window. Program CPU is retained when the process is reaped, using POSIX wait4 accounting or Windows GetProcessTimes before the handle closes. POSIX accounting includes descendant CPU incorporated by the operating system into child resource usage. Other host processes use identity-checked endpoint snapshots; exited or unreadable snapshots are explicitly unavailable. Host load is labelled separately. The background check takes no fixed CPU sampling sleep. Any wait for remaining machine facts is reported as check_finish_wait_s.

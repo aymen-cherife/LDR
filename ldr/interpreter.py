@@ -109,7 +109,7 @@ def run_in_child(
     environ["PYTHONHASHSEED"], environ[reproduce.SEED_SOURCE_ENV] = reproduce.choose_hash_seed(environ, hash_seed)
     environ[SINK_ENV] = sink.token
     try:
-        process = processes.Popen([python, "-m", "ldr.cli", *argv], env=environ, **(popen_kwargs or {}))
+        process = processes.Popen([python, "-m", "ldr.cli", *argv], env=environ, measure_cpu=True, **(popen_kwargs or {}))
     except OSError as exc:
         say(f"LDR could not start {python}: {exc}")
         sink.close(2)

@@ -95,6 +95,13 @@ class Report:
         parts.append(f"runs stored {facts.get('runs_stored', 0)} / keep_runs {facts.get('keep_runs', '?')}")
         if "cpu_percent" in facts:
             parts.append(f"CPU {facts['cpu_percent']:.0f}% busy")
+        if "cpu_window" in facts:
+            window = facts["cpu_window"]
+            parts.append(f"host load over run window {window['elapsed_s']:.3f} s")
+            parts.append(f"CPU unavailable for exited processes {window['exited']}; "
+                         f"other unavailable snapshots {window['unavailable']}")
+            parts.append(f"program CPU {window['program']}")
+            parts.append(window["gap"])
         if "python_start_s" in facts and self.context == "alone":
             parts.append(f"python start {facts['python_start_s']} s")
         if self.context == "run":
@@ -696,6 +703,56 @@ def _ldr_pids(scan: dict) -> set[int]:
 
 # ---------------------------------------------------------------- with a run
 
+class RunCpu:
+    """Identity-checked CPU snapshots over the waiting command's run window."""
+    def __init__(self):
+        self.started = time.perf_counter()
+        self.started_epoch = time.time()
+        self.system = _system_times()
+        self.before = self._snapshot()
+
+    @staticmethod
+    def _snapshot():
+        return {pid: (process_identity(pid), _cpu_seconds(pid))
+                for pid, _, _ in list_processes()}
+
+    def finish(self, state):
+        after = self._snapshot()
+        system = _system_times()
+        elapsed = time.perf_counter() - self.started
+        used, exited, unavailable = {}, [], []
+        for pid, (identity, cpu) in self.before.items():
+            current = after.get(pid)
+            if current is None or identity is None or current[0] != identity:
+                exited.append({"pid": pid, "identity": identity, "cpu_seconds": None})
+            elif cpu is None or current[1] is None:
+                unavailable.append({"pid": pid, "identity": identity})
+            elif elapsed > 0 and current[1] > cpu:
+                used[pid] = round((current[1] - cpu) / elapsed * 100, 1)
+        for pid, (identity, cpu) in after.items():
+            if pid not in self.before:
+                if identity is not None and identity[0] >= self.started_epoch and cpu is not None and elapsed > 0:
+                    used[pid] = round(cpu / elapsed * 100, 1)
+                else:
+                    unavailable.append({"pid": pid, "identity": identity})
+        program_cpu = state.get("program_cpu")
+        program = state.get("program_pid")
+        if program and program not in self.before and program not in after and not (program_cpu and program_cpu.get("cpu_seconds") is not None):
+            exited.append({"pid": program, "identity": state.get("program_identity"),
+                           "cpu_seconds": None})
+        total = system[1] - self.system[1]
+        percent = (system[0] - self.system[0]) / total * 100 if total > 0 else 0.0
+        facts = {"elapsed_s": elapsed, "clock": "monotonic",
+                 "window": "waiting command start to completed run observation",
+                 "host_load": "all CPUs over the same window",
+                 "program": program_cpu or {"cpu_seconds": None, "reason": "no reap accounting was supplied"},
+                 "exited": exited, "unavailable": unavailable,
+                 "gap": "Program CPU is captured at reap; other processes gone before the exit snapshot have unavailable CPU; "
+                        "processes born and exited between snapshots may be unobserved"}
+        return {"percent": round(percent, 1), "processes": used,
+                "cpus": os.cpu_count() or 1}, facts
+
+
 class Background:
     """The check of a run: starts at once, never waits, and is shown when the CPU sample is ready and
     the run's first call is known (or at the end of the run)."""
@@ -703,13 +760,15 @@ class Background:
     def __init__(self, ldr_dir: str, keep: int):
         self.ldr_dir, self.keep = ldr_dir, keep
         self.report: Report | None = None
+        self.cpu = RunCpu()
+        self.cpu_finished = False
         self.printed = False
         self.thread = threading.Thread(target=self._work, name="ldr-machine", daemon=True)
         self.thread.start()
 
     def _work(self) -> None:
         try:
-            self.report = check(self.ldr_dir, keep=self.keep, context="run")
+            self.report = check(self.ldr_dir, keep=self.keep, context="run", sample=False, python_start=False)
         except Exception as exc:  # a check must never disturb a run
             failed = Report(context="run")
             failed.facts["python"] = {"version": sys.version.split()[0], "venv": None}
@@ -717,7 +776,7 @@ class Background:
             self.report = failed
 
     def ready(self) -> bool:
-        return self.report is not None
+        return self.report is not None and self.cpu_finished
 
     def print_once(self, state: dict | None = None, stream=None) -> None:
         if self.report is None or self.printed:
@@ -731,11 +790,19 @@ class Background:
 
     def finish(self, state: dict) -> Report | None:
         """After the run: the report with the run's first call (launch to first recorded call)."""
+        wait_seconds = 0.0
         if self.report is None:
+            wait_started = time.perf_counter()
             self.thread.join()
+            wait_seconds = time.perf_counter() - wait_started
         report = self.report
         if report is None:
             return None
+        report.facts["check_finish_wait_s"] = wait_seconds
+        report.sample, report.facts["cpu_window"] = self.cpu.finish(state)
+        report.facts["cpu_percent"] = report.sample["percent"]
+        self.cpu_finished = True
+        report.finalize()
         if state.get("first_call_s") is not None:
             report.facts["first_call_s"] = state["first_call_s"]
             report.facts["first_call_measured"] = "launch of the run to its first recorded call"
