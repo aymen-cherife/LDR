@@ -104,3 +104,40 @@ def test_no_walk_is_lost_between_the_recorder_and_the_flusher(tmp_path):
         logged = connection.execute("SELECT SUM(nodes) FROM value_sizes").fetchone()[0]
         summary = json.loads(connection.execute("SELECT summary FROM stream_summary").fetchone()[0])
     assert logged == sum(summary["fingerprint"]["cost"].values())
+
+
+def test_size_row_owns_its_walk_across_a_thread_interleaving(monkeypatch):
+    import concurrent.futures
+    import threading
+    from types import SimpleNamespace
+    from ldr import tracer
+
+    walked, other_done = threading.Event(), threading.Event()
+    original = tracer.fingerprint_details
+    def paused(value, *args, **kwargs):
+        result = original(value, *args, **kwargs)
+        walked.set()
+        other_done.wait()
+        return result
+    monkeypatch.setattr(tracer, "fingerprint_details", paused)
+    recorder = tracer.Recorder([])
+    recorder.call_stream = SimpleNamespace(receivers_shared=0)
+    monkeypatch.setattr(recorder, "_charge", lambda *args: None)
+    def program(value):
+        return sys._getframe()
+    frame = program([1, 2])
+    def record():
+        recorder._argument_fingerprints(frame.f_code, frame, entering=True)
+        return recorder._take_sizes(frame)
+    def interfere():
+        walked.wait()
+        try:
+            fingerprint.fingerprint({"a": 1, "b": 2}, budget=fingerprint.Budget())
+        finally:
+            other_done.set()
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        recorded = pool.submit(record)
+        interference = pool.submit(interfere)
+        found = recorded.result()
+        interference.result()
+    assert found == [("entry", "argument", "value", "list", 3)]

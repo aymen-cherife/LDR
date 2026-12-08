@@ -193,6 +193,9 @@ class _JournalDict(dict):
 def _undo_changes(changes):
     # Rebuild order only after a failure, never on a successful walk.
     for change in reversed(changes):
+        if change[0] == "stat_delta":
+            STATS.add(**{change[1]: -change[2]})
+            continue
         if change[0] == "stat":
             object.__setattr__(STATS, change[1], change[2])
             continue
@@ -271,16 +274,33 @@ def is_digest(token: str | None) -> bool:
     return bool(token) and token not in STATUSES
 
 
+_stats_local = threading.local()
+_stats_lock = threading.RLock()
+
+
 class _Stats:
     """Process-wide counters, read by the recorder to report cost and gaps."""
 
     __slots__ = ("nodes", "tmp_normalized", "last_visited", "walks", "walked", "walked_type")
 
     def __setattr__(self, name, value):
-        stack = _undo_stack()
-        if stack and hasattr(self, name):
-            stack[-1].append(("stat", name, getattr(self, name)))
-        object.__setattr__(self, name, value)
+        with _stats_lock:
+            old = getattr(self, name, None)
+            stack = _undo_stack()
+            if name in ("nodes", "walks", "tmp_normalized") and old is not None:
+                delta = value - old
+                if name == "tmp_normalized":
+                    _stats_local.normalized = getattr(_stats_local, "normalized", 0) + delta
+                if stack:
+                    stack[-1].append(("stat_delta", name, delta))
+            elif stack and old is not None:
+                stack[-1].append(("stat", name, old))
+            object.__setattr__(self, name, value)
+
+    def add(self, **deltas):
+        with _stats_lock:
+            for name, delta in deltas.items():
+                setattr(self, name, getattr(self, name) + delta)
 
     def __init__(self) -> None:
         self.nodes = 0
@@ -335,7 +355,7 @@ def normalize_temp_paths(text: str) -> str:
     if not any(hint in probe for hint in _TMP_HINTS):
         return text
     result, count = _TMP_RE.subn(_TMP_PLACEHOLDER, text)
-    STATS.tmp_normalized += count
+    STATS.add(tmp_normalized=count)
     return result
 
 
@@ -653,12 +673,12 @@ def fingerprint_details(
             key = (key, partial_ok, budget.max_nodes)
             found = _value_cache.get(key)
             if found is not None:
-                return found
-            normalized = STATS.tmp_normalized
+                return WalkResult(*found)
+            normalized = thread_normalized()
             found = _fingerprint_details(value, budget, partial_ok, sketch=sketch)
             # A normalized temp path is counted for the gaps line on every
             # occurrence, so it is never answered from the cache.
-            if STATS.tmp_normalized == normalized and found[0] != REDACTED:
+            if thread_normalized() == normalized and found[0] != REDACTED:
                 if len(_value_cache) >= CACHE_LIMIT:
                     _value_cache.clear()
                 _value_cache[key] = found
@@ -670,12 +690,12 @@ def fingerprint_details(
                             else (id(value), partial_ok, budget.max_nodes))
             entry = _identity_cache.get(identity_key)
             if entry is not None and entry[0] is value:  # the same object, not a reused id
-                return entry[1]
-            normalized = STATS.tmp_normalized
+                return WalkResult(*entry[1])
+            normalized = thread_normalized()
             found = _fingerprint_details(value, budget, partial_ok, sketch=sketch)
             if (
-                found[1] and found[0] not in STATUSES and STATS.last_visited >= IDENTITY_MIN_NODES
-                and STATS.tmp_normalized == normalized
+                found[1] and found[0] not in STATUSES and found.visited >= IDENTITY_MIN_NODES
+                and thread_normalized() == normalized
             ):
                 if len(_identity_cache) >= IDENTITY_LIMIT:
                     _identity_cache.pop(next(iter(_identity_cache)))  # oldest first
@@ -731,7 +751,33 @@ class _NativeWalkResult:
         self.immutable = result["immutable"]
 
 
-def _fingerprint_details(
+class WalkResult(tuple):
+    """The legacy token pair with metadata owned by this invocation."""
+    def __new__(cls, token, immutable, visited=0, value_type=None, normalized=0):
+        result = super().__new__(cls, (token, immutable))
+        result.visited = visited
+        result.value_type = value_type
+        result.normalized = normalized
+        result.status = token if token in STATUSES else "complete"
+        result.over_ceiling = is_sketch(token)
+        return result
+
+
+def thread_normalized():
+    return getattr(_stats_local, "normalized", 0)
+
+
+def _fingerprint_details(value, budget, partial_ok, sketch=False):
+    before = thread_normalized()
+    _stats_local.last_walk = (0, type(value))
+    token, immutable = _compute_details(value, budget, partial_ok, sketch)
+    visited, value_type = _stats_local.last_walk
+    result = WalkResult(token, immutable, visited, value_type, thread_normalized() - before)
+    result.over_ceiling = budget.max_nodes is not None and visited > budget.max_nodes
+    return result
+
+
+def _compute_details(
     value: Any, budget: Budget, partial_ok: bool, sketch: bool = False
 ) -> tuple[str, bool]:
     global _cache_policy, _value_cache, _identity_cache, SKETCH_TYPES
@@ -779,7 +825,7 @@ def _fingerprint_details(
                 if stack:
                     stack[-1].extend(changes)
             walk = _NativeWalkResult(result)
-            STATS.tmp_normalized += result["normalized"]
+            STATS.add(tmp_normalized=result["normalized"])
             if result["status"] != "complete":
                 raise _Stop(STATUSES[STATUSES.index(result["status"])])
             token = result["digest"]
@@ -805,8 +851,8 @@ def _fingerprint_details(
         return FAILED, False
     finally:
         if walk is not None:
-            STATS.nodes += walk.visited
-            STATS.walks += 1
+            _stats_local.last_walk = (walk.visited, type(value))
+            STATS.add(nodes=walk.visited, walks=1)
             STATS.walked = walk.visited
             STATS.walked_type = type(value)
 

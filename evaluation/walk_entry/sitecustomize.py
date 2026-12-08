@@ -20,9 +20,12 @@ if OUT and os.environ.get('LDR_RUN_CHILD')=='1':
   Reader.capture=native_capture
  original=fp._fingerprint_details
  def walk(value,budget,partial_ok,sketch=False):
-  try:return original(value,budget,partial_ok,sketch=sketch)
+  result=None
+  try:
+   result=original(value,budget,partial_ok,sketch=sketch)
+   return result
   finally:
-   visited=fp.STATS.walked;counts.append(visited)
+   visited=result.visited if result is not None else 0;counts.append(visited)
    frame=sys._getframe(1);function='unknown';name=None
    while frame:
     f=frame.f_locals;target=f.get('frame')

@@ -18,3 +18,5 @@ Text payloads and object fields use the existing redaction policy. A secret stop
 Runs store `signature_version: 2` in their invocation. Missing versions mean v1. A previous recording with a different signature version is not used for comparison, and the run reports the mismatch.
 
 Immutable fingerprint reuse is scoped to the effective node budget and redaction policy. Lifting the comparison ceiling applies to the current execution context. Concurrent threads retain their own ceiling. These policies do not alter the v2 encoding.
+
+Each fingerprint result carries its own visited count, value type, status, ceiling outcome and normalization count. Size rows and work charges use this result. Process accounting adds deltas; native failure rollback subtracts only the failed attempt's counter changes.

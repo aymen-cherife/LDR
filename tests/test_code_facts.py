@@ -30,7 +30,7 @@ def test_cost_uses_existing_function_identity(monkeypatch):
     recorder.call_stream = Stream()
     monkeypatch.setattr(recorder, '_source_id', lambda filename: (_ for _ in ()).throw(
         AssertionError('cost identity was recomputed')))
-    recorder._charge(sample.__code__, tracer.STATS.nodes - 3)
+    recorder._charge(sample.__code__, 3)
 
 
 def test_argument_facts_do_not_hash_the_functions_constants():
@@ -53,4 +53,4 @@ def test_cached_cost_identity_needs_no_second_address_helper(monkeypatch):
     def recomputed(code):
         raise AssertionError('cached cost reentered the address helper')
     monkeypatch.setattr(recorder, '_address_key', recomputed)
-    recorder._charge(sample.__code__, tracer.STATS.nodes - 1)
+    recorder._charge(sample.__code__, 1)

@@ -306,7 +306,7 @@ class Recorder:
 
     def _argument_fingerprints(self, code, frame, entering=False, parent_fid=None) -> dict[str, str]:
         """Fingerprint each argument, reusing proven stable entry digests at exit."""
-        walked = STATS.nodes
+        walked = 0
         result: dict[str, str] = {}
         locals_ = frame.f_locals
         remember = entering and self.call_stream is not None
@@ -351,31 +351,36 @@ class Recorder:
                 if is_secret_name(name):
                     result[name] = REDACTED
                     continue
-                mark = STATS.walks
-                token, immutable = fingerprint_details(value, partial_ok=name in _RECEIVERS)
-                if STATS.walks != mark:
-                    self._note_walk(frame, "entry", name)
+                details = fingerprint_details(value, partial_ok=name in _RECEIVERS)
+                token, immutable = details
+                walked += details.visited
+                if details.visited:
+                    self._note_walk(frame, "entry", name, details)
                 if immutable:
                     # Keep the original object alive for the identity check at exit.
                     reusable[name] = (value, token)
                 result[name] = token
             else:
-                mark = STATS.walks
-                result[name] = fp_value(value, name)
-                if STATS.walks != mark:
-                    self._note_walk(frame, "entry" if entering else "exit", name)
+                if is_secret_name(name):
+                    result[name] = REDACTED
+                    continue
+                details = fingerprint_details(value, partial_ok=name in _RECEIVERS)
+                result[name] = details[0]
+                walked += details.visited
+                if details.visited:
+                    self._note_walk(frame, "entry" if entering else "exit", name, details)
         if reusable and same_text_policy(policy):
             self._immutable_inputs[id(frame)] = (policy, reusable)
         self._charge(code, walked)
         return result
 
-    def _note_walk(self, frame, phase: str, name: str | None) -> None:
+    def _note_walk(self, frame, phase: str, name: str | None, details) -> None:
         """Log the walk that has just finished: where it was, what it walked, and how large it was."""
         if self.call_stream is None:
             return
         role = "return" if name is None else "receiver" if name in _RECEIVERS else "argument"
         self._size_rows.setdefault(id(frame), []).append(
-            (phase, role, name or "", type_label(STATS.walked_type), STATS.walked)
+            (phase, role, name or "", type_label(details.value_type), details.visited)
         )
 
     def _take_sizes(self, frame):
@@ -392,9 +397,8 @@ class Recorder:
             caller = caller.f_back
         return None
 
-    def _charge(self, code, walked_before: int) -> None:
-        """Record the fingerprint work done since ``walked_before`` against this function."""
-        spent = STATS.nodes - walked_before
+    def _charge(self, code, spent: int) -> None:
+        """Record this call phase's own fingerprint work against its function."""
         if spent and self.call_stream is not None:
             entry = self._address_keys.get(id(code))
             identity = entry[1][1] if entry is not None else self._address_key(code)[1]
@@ -928,13 +932,12 @@ class Recorder:
             if node_retained or (stream is not None and stream.detail_for(frame)):
                 out = capture(return_value)
             if node_retained or stream is not None:
-                walked = STATS.nodes
-                mark = STATS.walks
                 with self._no_ceiling(code):
-                    out_fp = fp_value(return_value)
-                if STATS.walks != mark:
-                    self._note_walk(frame, "exit", None)
-                self._charge(code, walked)
+                    details = fingerprint_details(return_value)
+                    out_fp = details[0]
+                if details.visited:
+                    self._note_walk(frame, "exit", None, details)
+                self._charge(code, details.visited)
         if isinstance(entry, Node) and self._focus_matches(
             entry.frame_id, self._entry_segment(entry)
         ):

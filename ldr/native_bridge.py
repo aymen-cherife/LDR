@@ -23,7 +23,7 @@ class Fallback:
     def secret_text(self,value):
         return fp._looks_secret(value)
     def bulk_leaf(self,value,kind):
-        before=fp.STATS.tmp_normalized
+        before=fp.thread_normalized()
         status='complete';data=b''
         try:
             if kind is int: data=fp._integer(value)
@@ -36,10 +36,10 @@ class Fallback:
         except fp._Stop as error: status=error.status
         except RecursionError: status=fp.UNKNOWN
         except Exception: status=fp.FAILED
-        return data,status,fp.STATS.tmp_normalized-before
+        return data,status,fp.thread_normalized()-before
     def start(self,value,active,visited,partial_ok,max_nodes=None):
         self.walk.budget=fp.Budget(max_nodes)
-        self.normalized_before=fp.STATS.tmp_normalized
+        self.normalized_before=fp.thread_normalized()
         self.walk.active=active;self.walk.visited=visited-1;self.walk.partial_ok=partial_ok
         self.walk.partial=False;self.walk.immutable=True
         try:
@@ -49,7 +49,7 @@ class Fallback:
         except RecursionError: return self.result(None,None,fp.UNKNOWN)
         except Exception: return self.result(None,None,fp.FAILED)
     def advance(self,iterator,active,visited):
-        self.normalized_before=fp.STATS.tmp_normalized
+        self.normalized_before=fp.thread_normalized()
         self.walk.active=active;self.walk.visited=visited
         try:
             child=next(iterator)
@@ -61,7 +61,7 @@ class Fallback:
         except RecursionError: return self.result(None,None,fp.UNKNOWN)
         except Exception: return self.result(None,None,fp.FAILED)
     def result(self,iterator,child,status):
-        return (self.sink.take(),iterator,child,status,self.walk.visited,self.walk.active,self.walk.partial,self.walk.immutable,fp.STATS.tmp_normalized-self.normalized_before)
+        return (self.sink.take(),iterator,child,status,self.walk.visited,self.walk.active,self.walk.partial,self.walk.immutable,fp.thread_normalized()-self.normalized_before)
 
 
 DICT_GETTER=Fallback.__dict__['__dict__']
@@ -103,18 +103,18 @@ class Reader:
             self.fast_min=fp.FAST_PATH_MIN
     def walk(self,value,budget=None,partial_ok=True):
         self.refresh()
-        normalized=fp.STATS.tmp_normalized
+        normalized=fp.thread_normalized()
         try:
             return self.core.walk(value,partial_ok,(budget or fp.DEFAULT_BUDGET).max_nodes)
         finally:
-            fp.STATS.tmp_normalized=normalized
+            fp.STATS.add(tmp_normalized=normalized-fp.thread_normalized())
     def capture(self,value,budget=None,partial_ok=True):
         self.refresh()
-        normalized=fp.STATS.tmp_normalized
+        normalized=fp.thread_normalized()
         try:
             return self.core.capture(value,partial_ok,(budget or fp.DEFAULT_BUDGET).max_nodes)
         finally:
-            fp.STATS.tmp_normalized=normalized
+            fp.STATS.add(tmp_normalized=normalized-fp.thread_normalized())
     def stats(self):
         return self.core.stats()
 
@@ -192,13 +192,13 @@ def _self_check(engine):
             actual=engine.capture(value)
             out=hashlib.blake2b(digest_size=fp.DIGEST_BYTES)
             walk=fp._Walk(fp.DEFAULT_BUDGET,True)
-            normalized=fp.STATS.tmp_normalized
+            normalized=fp.thread_normalized()
             status='complete'
             try: walk.encode(value,out)
             except fp._Stop as error: status=error.status
             expected={'digest':out.hexdigest(),'visited':walk.visited,'status':status,
                       'partial':walk.partial,'immutable':walk.immutable,
-                      'normalized':fp.STATS.tmp_normalized-normalized,'over_ceiling':False}
+                      'normalized':fp.thread_normalized()-normalized,'over_ceiling':False}
             for field,wanted in expected.items():
                 if actual[field]!=wanted:
                     raise ValueError(f'self-check {type(value).__name__}: {field} differs')

@@ -34,8 +34,8 @@ def install(output):
         mark = fp.STATS.walks
         before = fp.STATS.tmp_normalized
         actual = original(value, budget, partial_ok=partial_ok)
-        delta = fp.STATS.tmp_normalized - before
-        source = 'walk' if fp.STATS.walks != mark else 'cache'
+        delta = actual.normalized
+        source = 'walk' if actual.visited else 'cache'
         stats = {key: getattr(fp.STATS, key) for key in fp.STATS.__slots__}
         selected = fp._native_reader
         sketches = dict(fp.SKETCH_TYPES)
@@ -44,7 +44,7 @@ def install(output):
             fp._native_reader = engine if selected is None else None
             other = direct(value, budget or fp._effective(), partial_ok,
                            sketch=budget is None and fp._effective() is not fp.DEFAULT_BUDGET)
-            other_count = fp.STATS.tmp_normalized - stats['tmp_normalized']
+            other_count = other.normalized
         finally:
             fp._native_reader = selected
             for key, val in stats.items(): setattr(fp.STATS, key, val)

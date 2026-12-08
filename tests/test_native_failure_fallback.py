@@ -148,3 +148,48 @@ def test_undo_restores_cache_order_and_nested_success(monkeypatch):
     monkeypatch.setattr(fp, '_native_reader', Nested())
     fp._fingerprint_details('outer',fp.Budget(),True)
     assert list(cache.items()) == [('first',1),('second',2),('third',3)]
+
+
+def test_failed_walk_rollback_preserves_another_threads_committed_counter(monkeypatch):
+    import concurrent.futures
+    import threading
+    import tempfile
+    native = fp._native_reader
+    ready, completed = threading.Event(), threading.Event()
+    sentinel = object()
+    class InterleavedFailure:
+        def capture(self, value, budget, partial_ok):
+            if value is sentinel:
+                fp.STATS.tmp_normalized += 17
+                ready.set()
+                completed.wait()
+                raise ValueError("failed after concurrent walk")
+            if native is not None:
+                return native.capture(value, budget, partial_ok)
+            import hashlib
+            out = hashlib.blake2b(digest_size=fp.DIGEST_BYTES)
+            walk = fp._Walk(budget, partial_ok)
+            before = fp.STATS.tmp_normalized
+            walk.encode(value, out)
+            normalized = fp.STATS.tmp_normalized - before
+            fp.STATS.tmp_normalized -= normalized
+            return dict(status="complete", visited=walk.visited,
+                        partial=walk.partial, immutable=walk.immutable,
+                        normalized=normalized, digest=out.hexdigest())
+    monkeypatch.setattr(fp, "_native_reader", InterleavedFailure())
+    before = fp.STATS.tmp_normalized
+    def failing():
+        return fp._fingerprint_details(sentinel, fp.Budget(), True)
+    def successful():
+        ready.wait()
+        try:
+            return fp._fingerprint_details(
+                [tempfile.gettempdir() + "/c1-counter"], fp.Budget(), True)
+        finally:
+            completed.set()
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        failed = pool.submit(failing)
+        success = pool.submit(successful)
+        success.result()
+        failed.result()
+    assert fp.STATS.tmp_normalized - before == 1

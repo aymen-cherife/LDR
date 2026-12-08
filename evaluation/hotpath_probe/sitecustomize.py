@@ -100,17 +100,18 @@ if OUT and (PROGRAM or SUPERVISOR):
         node._state_parts = state_parts
         original_details = fingerprint.fingerprint_details
         def details(*args, **kwargs):
-            before = fingerprint.STATS.walks
+            result = None
             name = role() + '.signature.cache_dispatch'
             prior = list(clock.rows.get(name, (0, 0)))
             try:
                 with clock.measure(name):
-                    return original_details(*args, **kwargs)
+                    result = original_details(*args, **kwargs)
+                    return result
             finally:
                 after = clock.rows[name]
                 delta = [after[0] - prior[0], after[1] - prior[1]]
                 after[0] -= delta[0]; after[1] -= delta[1]
-                label = role() + ('.signature.cache_hit' if before == fingerprint.STATS.walks else '.signature.cache_miss')
+                label = role() + ('.signature.cache_hit' if result is not None and not result.visited else '.signature.cache_miss')
                 row = clock.rows.setdefault(label, [0, 0])
                 row[0] += delta[0]; row[1] += delta[1]
         fingerprint.fingerprint_details = tracer.fingerprint_details = details

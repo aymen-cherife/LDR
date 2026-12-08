@@ -103,9 +103,9 @@ if OUT:
         found = original(value, budget, partial_ok, sketch=sketch)
         elapsed = perf_counter_ns() - started
         kinds = None
-        if fp.STATS.walked:
-            kinds = composition(value, fp.STATS.walked)
-        state["last"] = (value, found[0], fp.STATS.walked, kinds, elapsed // 1000)
+        if found.visited:
+            kinds = composition(value, found.visited)
+        state["last"] = (value, found[0], found.visited, kinds, elapsed // 1000)
         return found
 
     fp._fingerprint_details = probed
@@ -119,8 +119,8 @@ if OUT:
             state["file"].flush()
             state["rows"] = []
 
-    def noted(self, frame, phase, name):
-        note(self, frame, phase, name)
+    def noted(self, frame, phase, name, details):
+        note(self, frame, phase, name, details)
         last = state["last"]
         if last is None:
             return
@@ -146,9 +146,9 @@ if OUT:
     frames = {}  # id(frame) -> walk numbers of the call in progress
     sent = tr.Recorder._take_sizes
 
-    def noted_calls(self, frame, phase, name):
+    def noted_calls(self, frame, phase, name, details):
         before = state["n"]
-        noted(self, frame, phase, name)
+        noted(self, frame, phase, name, details)
         if state["n"] != before:
             current = frames.get(id(frame))
             if current is None or (phase == "entry" and current[1]):
