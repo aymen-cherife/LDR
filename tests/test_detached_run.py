@@ -30,7 +30,7 @@ def ldr(project, *args, stdin=None, expected=None):
 
 def runs(project):
     directory = project / ".ldr" / "runs"
-    return sorted(directory.iterdir(), key=lambda path: path.stat().st_mtime) if directory.exists() else []
+    return sorted((path for path in directory.iterdir() if (path / "state.json").exists()), key=lambda path: path.stat().st_mtime) if directory.exists() else []
 
 
 def state_of(path):

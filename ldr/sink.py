@@ -251,7 +251,9 @@ class Sink:
             run.store.finish(status, build=False)
         except (OSError, sqlite3.Error):
             pass
-        _write_died_result(run.directory, status, message)
+        publication = _write_died_result(run.directory, status, message)
+        if publication:
+            message += "\n" + publication
         return message
 
     @staticmethod
@@ -305,22 +307,19 @@ class Sink:
             except OSError:
                 report = ""
         try:
-            atomic_json(str(json_path), payload)
-            if message not in report:
-                atomic_text(str(text_path), message + "\n" + report)
+            from .store import publish_result
+            publication = publish_result(run.directory, name, message + "\n" + report, payload)
+            if publication:
+                message += "\n" + publication
         except OSError:
             pass
         return message
 
 
 def _write_died_result(directory, status, message):
-    from .store import atomic_json, atomic_text
-
-    try:
-        atomic_json(os.path.join(directory, "last.json"), {"status": status, "findings": [], "failures": []})
-        atomic_text(os.path.join(directory, "last.txt"), message + "\n")
-    except OSError:
-        pass
+    from .store import publish_result
+    return publish_result(directory, "last", message,
+                   {"status": status, "findings": [], "failures": []})
 
 
 class _Client:

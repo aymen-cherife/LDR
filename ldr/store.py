@@ -111,3 +111,92 @@ def atomic_text(path: str, text: str) -> None:
             os.unlink(temporary)
         except FileNotFoundError:
             pass
+
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def publication_lock(directory):
+    """Serialize result pointers and machine merges across all publishers."""
+    latest = os.path.join(directory, "latest")
+    os.makedirs(latest, exist_ok=True)
+    with open(os.path.join(latest, ".lock"), "a+b") as handle:
+        if os.name == "nt":
+            import ctypes
+            import msvcrt
+            from ctypes import wintypes
+            class Overlapped(ctypes.Structure):
+                _fields_ = [("Internal", ctypes.c_size_t),
+                            ("InternalHigh", ctypes.c_size_t),
+                            ("Offset", wintypes.DWORD), ("OffsetHigh", wintypes.DWORD),
+                            ("hEvent", wintypes.HANDLE)]
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            native_handle = wintypes.HANDLE(msvcrt.get_osfhandle(handle.fileno()))
+            overlapped = Overlapped()
+            kernel.LockFileEx.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+                                          wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(Overlapped)]
+            kernel.UnlockFileEx.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+                                            wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(Overlapped)]
+            if not kernel.LockFileEx(native_handle, 2, 0, 1, 0, ctypes.byref(overlapped)):
+                raise ctypes.WinError(ctypes.get_last_error())
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                if not kernel.UnlockFileEx(native_handle, 0, 1, 0, ctypes.byref(overlapped)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def publication_error(run_id, path, error):
+    import sys
+    message = (f"LDR: result publication failed for run {run_id} at {path}: "
+               f"{type(error).__name__}: {error}")
+    print(message, file=sys.stderr, flush=True)
+    return message
+
+
+def publish_result(directory, name, text, payload):
+    """Save the run result before publishing its latest pointer and mirrors."""
+    import sqlite3
+    from contextlib import closing
+    import time
+    run_id = payload.get("status", {}).get("run_id")
+    path = os.path.join(directory, name + ".json")
+    try:
+        with publication_lock(directory):
+            if run_id:
+                owned = os.path.join(directory, "runs", run_id)
+                path = os.path.join(owned, name + ".json")
+                atomic_json(path, payload)
+                path = os.path.join(owned, name + ".txt")
+                atomic_text(path, text)
+                started = time.time_ns()
+                database = os.path.join(directory, "traces.sqlite3")
+                if os.path.isfile(database):
+                    with closing(sqlite3.connect(database)) as connection:
+                        row = connection.execute("SELECT started_ns FROM runs WHERE id=?", (run_id,)).fetchone()
+                    if row is not None:
+                        started = row[0]
+                pointer = os.path.join(directory, "latest", name + ".json")
+                try:
+                    with open(pointer, encoding="utf-8") as handle:
+                        previous = json.load(handle)
+                except FileNotFoundError:
+                    previous = {}
+                if previous.get("started_ns", -1) > started:
+                    return
+            path = os.path.join(directory, name + ".txt")
+            atomic_text(path, text)
+            path = os.path.join(directory, name + ".json")
+            atomic_json(path, payload)
+            if run_id:
+                path = pointer
+                atomic_json(path, {"run_id": run_id, "started_ns": started})
+    except (OSError, sqlite3.Error, ValueError) as error:
+        return publication_error(run_id or "unknown", path, error)

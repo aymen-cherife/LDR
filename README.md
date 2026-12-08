@@ -278,3 +278,5 @@ Call comparison carries the entry test root through task-local ancestry and
 generator suspension. Completed calls transport that private metadata to the
 supervisor; stored records keep their existing representation. Legacy rows and
 script addresses retain address-based root lookup.
+
+Completed results are saved first under `.ldr/runs/<status.run_id>/last.json` and `last.txt`. The `.ldr/latest/last.json` pointer identifies the published run. The existing top-level result files mirror that run. Publication is serialized and ordered by the stored run start time. Machine facts attach to their owning run ID. Publication errors report the run ID, path and OS error through the waiting command, while preserving the program exit code.

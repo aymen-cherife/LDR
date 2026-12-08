@@ -878,16 +878,16 @@ def _write_result(
         stored = False
         if store is not None:
             try:
-                for name, section in sections.items():
-                    store.save_section(name, json.dumps(section, separators=(",", ":"), default=str))
+                for section_name, section in sections.items():
+                    store.save_section(section_name, json.dumps(section, separators=(",", ":"), default=str))
                 stored = True
             except (OSError, sqlite3.Error):
                 pass
         short["summary"]["whole_in"]["stored"] = stored
         if not stored:
             short["summary"]["whole_in"]["note"] = "the whole parts could not be stored for this run"
-    atomic_text(text_path, text)
-    atomic_json(json_path, short)
+    from .store import publish_result
+    publish_result(ldr_dir, name, text, short)
     return text_path, json_path
 
 

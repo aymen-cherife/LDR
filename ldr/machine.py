@@ -429,6 +429,8 @@ def scan_runs(ldr_dir: str) -> dict:
             with open(os.path.join(directory, "state.json"), encoding="utf-8") as handle:
                 state = json.load(handle)
         except (OSError, ValueError):
+            if any(os.path.isfile(os.path.join(directory, result + ".json")) for result in ("last", "rerun")):
+                continue  # Authoritative result directory, without a supervisor.
             result["unstarted"].append(directory)  # no state yet: a run that is starting (or a launch that failed)
             continue
         if state.get("store_run_id"):
@@ -740,25 +742,31 @@ class Background:
         return report
 
 
-def save(ldr_dir: str, report: Report, *, merge_after: float | None = None) -> None:
-    """Write .ldr/machine.json; with ``merge_after``, also put it in last.json (status.machine) when
-    that file was written by the run just finished."""
+def save(ldr_dir: str, report: Report, *, merge_after: float | None = None,
+         run_id: str | None = None) -> None:
+    """Attach machine facts only to the result owned by the specified run."""
+    from .store import atomic_json, publication_error, publication_lock
+    path = os.path.join(ldr_dir, "machine.json")
     try:
-        with open(os.path.join(ldr_dir, "machine.json"), "w", encoding="utf-8") as handle:
-            json.dump(report.data(), handle, indent=1)
-        if merge_after is not None:
-            path = os.path.join(ldr_dir, "last.json")
-            if os.path.getmtime(path) >= merge_after:
-                with open(path, encoding="utf-8") as handle:
-                    data = json.load(handle)
-                if isinstance(data.get("status"), dict):
-                    data["status"]["machine"] = report.data()
-                    temporary = f"{path}.{os.getpid()}.tmp"
-                    with open(temporary, "w", encoding="utf-8") as handle:
-                        json.dump(data, handle, indent=1)
-                    os.replace(temporary, path)
-    except (OSError, ValueError):
-        pass
+        with publication_lock(ldr_dir):
+            atomic_json(path, report.data())
+            if run_id is None:
+                return
+            path = os.path.join(ldr_dir, "runs", run_id, "last.json")
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+            if data.get("status", {}).get("run_id") != run_id:
+                raise ValueError("result belongs to another run")
+            data["status"]["machine"] = report.data()
+            atomic_json(path, data)
+            latest = os.path.join(ldr_dir, "last.json")
+            with open(latest, encoding="utf-8") as handle:
+                current = json.load(handle)
+            if current.get("status", {}).get("run_id") == run_id:
+                path = latest
+                atomic_json(path, data)
+    except (OSError, ValueError) as error:
+        publication_error(run_id or "unknown", path, error)
 
 
 def main(argv: list[str], ldr_dir: str) -> int:

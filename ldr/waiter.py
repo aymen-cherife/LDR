@@ -165,7 +165,7 @@ def run(argv: list[str], project_root: str) -> int:
     report = check.finish(state)
     check.print_once(state)
     if report is not None:
-        machine.save(ldr_dir, report, merge_after=started)
+        machine.save(ldr_dir, report, run_id=state.get("store_run_id"))
     return int(state.get("exit_code", 2))
 
 
