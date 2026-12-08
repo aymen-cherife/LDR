@@ -25,6 +25,7 @@ import sys
 import struct
 import tempfile
 import threading
+from contextvars import ContextVar
 from typing import Any
 
 from .redact import contains_secret, is_secret_name, same_text_policy, text_policy
@@ -92,7 +93,7 @@ DEFAULT_BUDGET = Budget()
 # named by --uncap runs with the ceiling lifted. TO MEASURE: the default is a placeholder.
 DEFAULT_WALK_CEILING = 20_000
 _ceiling: Budget | None = None
-_lifted = 0
+_lifted = ContextVar("ldr_walk_lifted", default=0)
 
 
 def configure(ceiling: int | None) -> None:
@@ -105,16 +106,14 @@ class lifted:
     """``with lifted():`` computes fingerprints without the node ceiling."""
 
     def __enter__(self):
-        global _lifted
-        _lifted += 1
+        _lifted.set(_lifted.get() + 1)
 
     def __exit__(self, *exc):
-        global _lifted
-        _lifted -= 1
+        _lifted.set(_lifted.get() - 1)
 
 
 def _effective() -> Budget:
-    return _ceiling if _ceiling is not None and not _lifted else DEFAULT_BUDGET
+    return _ceiling if _ceiling is not None and not _lifted.get() else DEFAULT_BUDGET
 
 
 class _Stop(Exception):
@@ -651,7 +650,7 @@ def fingerprint_details(
         key = _cache_key(value)
         if key is not None:
             _current_caches()
-            key = (key, partial_ok)
+            key = (key, partial_ok, budget.max_nodes)
             found = _value_cache.get(key)
             if found is not None:
                 return found
@@ -667,7 +666,9 @@ def fingerprint_details(
         if type(value) in (tuple, frozenset):
             # A deeply immutable value keeps its fingerprint between calls (see IDENTITY_LIMIT).
             _current_caches()
-            entry = _identity_cache.get((id(value), partial_ok))
+            identity_key = ((id(value), partial_ok) if budget.max_nodes is None
+                            else (id(value), partial_ok, budget.max_nodes))
+            entry = _identity_cache.get(identity_key)
             if entry is not None and entry[0] is value:  # the same object, not a reused id
                 return entry[1]
             normalized = STATS.tmp_normalized
@@ -678,7 +679,7 @@ def fingerprint_details(
             ):
                 if len(_identity_cache) >= IDENTITY_LIMIT:
                     _identity_cache.pop(next(iter(_identity_cache)))  # oldest first
-                _identity_cache[id(value), partial_ok] = (value, found)
+                _identity_cache[identity_key] = (value, found)
             return found
     return _fingerprint_details(value, budget, partial_ok, sketch=sketch)
 

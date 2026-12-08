@@ -214,3 +214,50 @@ def test_a_sketch_is_not_in_the_argument_equals_return_lookup(tmp_path):
     with sqlite3.connect(tmp_path / ".ldr" / "traces.sqlite3") as connection:
         tokens = [row[0] for row in connection.execute("SELECT fp FROM call_lookup")]
     assert not any(token.endswith(SKETCH_MARK) for token in tokens)
+
+@pytest.mark.parametrize("reader", ("python", "native"))
+@pytest.mark.parametrize("uncapped_first", (False, True))
+def test_identity_reuse_respects_active_ceiling(monkeypatch, reader, uncapped_first):
+    if reader == "native" and fp._native_reader is None:
+        pytest.skip("native module not built")
+    if reader == "python":
+        monkeypatch.setattr(fp, "_native_reader", None)
+    value = tuple(range(22_000))
+    fp.configure(20_000)
+    if uncapped_first:
+        with fp.lifted():
+            assert not is_sketch(fingerprint(value))
+        assert is_sketch(fingerprint(value))
+    else:
+        assert is_sketch(fingerprint(value))
+        with fp.lifted():
+            assert not is_sketch(fingerprint(value))
+        assert is_sketch(fingerprint(value))
+
+
+@pytest.mark.parametrize("reader", ("python", "native"))
+def test_lift_is_local_to_the_execution_context(monkeypatch, reader):
+    import concurrent.futures
+    import threading
+    if reader == "native" and fp._native_reader is None:
+        pytest.skip("native module not built")
+    if reader == "python":
+        monkeypatch.setattr(fp, "_native_reader", None)
+    fp.configure(20_000)
+    entered, checked = threading.Event(), threading.Event()
+    def uncapped():
+        with fp.lifted():
+            entered.set()
+            checked.wait()
+            return fingerprint(tuple(range(22_000)))
+    def capped():
+        entered.wait()
+        try:
+            return fingerprint(tuple(range(22_000)))
+        finally:
+            checked.set()
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        full = pool.submit(uncapped)
+        limited = pool.submit(capped)
+        assert is_sketch(limited.result())
+        assert not is_sketch(full.result())

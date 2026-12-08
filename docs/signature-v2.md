@@ -16,3 +16,5 @@ All fixed-width numbers are little-endian. Lengths and counts are unsigned 64-bi
 Text payloads and object fields use the existing redaction policy. A secret stops the walk with `redacted`. Redaction decisions on values are evaluated by the existing policy. Value fingerprint caches invalidate when the policy changes. The walk charges every value it reads and each unset slot; its counts match v1 where it reads the same fields. Existing sketch triggering and sketch computation are retained.
 
 Runs store `signature_version: 2` in their invocation. Missing versions mean v1. A previous recording with a different signature version is not used for comparison, and the run reports the mismatch.
+
+Immutable fingerprint reuse is scoped to the effective node budget and redaction policy. Lifting the comparison ceiling applies to the current execution context. Concurrent threads retain their own ceiling. These policies do not alter the v2 encoding.
