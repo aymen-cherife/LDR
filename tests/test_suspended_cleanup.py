@@ -140,3 +140,42 @@ def test_close_observer_failure_uses_the_existing_callback_guard(monkeypatch):
     assert failure["total"] == 1
     assert failure["entries"][0]["event"] == "C_RETURN"
     assert failure["entries"][0]["message"] == "close observer failed"
+
+
+def test_late_close_observer_cannot_remove_a_new_owner_of_the_frame_id():
+    import concurrent.futures
+    import threading
+    import weakref
+    from types import SimpleNamespace
+    from ldr.tracer import Recorder
+    def values():
+        yield 1
+    old = values()
+    fid = id(old.gi_frame)
+    old.close()
+    new = values()
+    recorder = Recorder([])
+    recorder._generator_refs[fid] = weakref.ref(old)
+    entered = threading.Event()
+    mutex = threading.Lock()
+    class PausedLock:
+        def __enter__(self):
+            entered.set()
+            mutex.acquire()
+        def __exit__(self, *args):
+            mutex.release()
+    stream = SimpleNamespace(lock=PausedLock(), active={fid: ("old",)}, deep={}, retired=[])
+    recorder.call_stream = stream
+    mutex.acquire()
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        future = pool.submit(recorder._closed_c_call, old.close, None)
+        entered.wait()
+        reference = weakref.ref(new)
+        recorder._generator_refs[fid] = reference
+        recorder._size_rows[fid] = ("new",)
+        stream.active[fid] = ("new",)
+        mutex.release()
+        future.result()
+    assert recorder._generator_refs[fid] is reference
+    assert recorder._size_rows[fid] == ("new",)
+    assert stream.active[fid] == ("new",)

@@ -12,7 +12,7 @@ import linecache
 import os
 import sys
 from _thread import get_ident
-from threading import Lock, local
+from threading import Lock, RLock, local
 from dataclasses import dataclass, field
 from itertools import count
 from weakref import ref, WeakKeyDictionary, WeakSet
@@ -212,6 +212,8 @@ def _after_fork_child():
     global _forked_process
     _forked_process = True
     for recorder in list(_recorders):
+        recorder._forked = True
+        recorder._active = False
         if recorder._tool_id is not None:
             sys.monitoring.set_events(recorder._tool_id, 0)
             for code in recorder._deep_codes:
@@ -260,6 +262,7 @@ class Recorder:
         self._receivers: dict[int, tuple[object, object, bool]] = {}
         self._suspended_receivers = {}
         self._generator_refs = {}
+        self._lifetime_lock = RLock()
         # Per live call: the walks its fingerprints made, until the call closes (size counter).
         self._size_rows: dict[int, list[tuple]] = {}
         # Entry state of caller-owned containers, for calls that keep detail when no tree is built.
@@ -870,8 +873,9 @@ class Recorder:
                 frame = sys._getframe(1)
             except Exception:
                 return
-            if id(frame) in self._generator_refs:
-                self._retire_generator(id(frame))
+            reference = self._generator_refs.get(id(frame))
+            if reference is not None:
+                self._retire_generator(id(frame), reference)
             at = perf_counter_ns()
             stack = _stack.get()
             parent = stack[0] if stack else None
@@ -1038,24 +1042,27 @@ class Recorder:
         def gone(reference):
             recorder = owner()
             if recorder is not None and recorder._generator_refs.get(fid) is reference:
-                recorder._retire_generator(fid)
+                recorder._retire_generator(fid, reference)
         self._generator_refs[fid] = ref(generator, gone)
 
-    def _retire_generator(self, fid):
+    def _retire_generator(self, fid, reference=None):
         if self._forked:
             return
-        entry = self.suspended.get(fid)
-        if isinstance(entry, Node):
-            timing = self._timings.get(fid)
-            if timing is not None:
-                self._set_node_timing(entry, timing.snapshot(perf_counter_ns(), complete=False))
-        if self.call_stream is not None:
-            with self.call_stream.lock:
+        stream_lock = self.call_stream.lock if self.call_stream is not None else _NO_CONTEXT
+        with stream_lock, self._lifetime_lock:
+            if reference is not None and self._generator_refs.get(fid) is not reference:
+                return
+            entry = self.suspended.get(fid)
+            if isinstance(entry, Node):
+                timing = self._timings.get(fid)
+                if timing is not None:
+                    self._set_node_timing(entry, timing.snapshot(perf_counter_ns(), complete=False))
+            if self.call_stream is not None:
                 active = self.call_stream.active.pop(fid, None)
                 deep = self.call_stream.deep.pop(fid, None)
                 if active is not None:
                     self.call_stream.retired.append((active, self._size_rows.get(fid, ()), deep))
-        self._release_frame(fid)
+            self._release_frame(fid)
 
     def _on_c_return(self, code, offset, callable_, arg):
         try:
@@ -1081,7 +1088,7 @@ class Recorder:
             return
         for fid, reference in tuple(self._generator_refs.items()):
             if reference() is generator and self._generator_refs.get(fid) is reference:
-                self._retire_generator(fid)
+                self._retire_generator(fid, reference)
 
     def _release_frame(self, fid):
         """Release this invocation's recorder-owned data after evidence is transferred."""
