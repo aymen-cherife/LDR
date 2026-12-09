@@ -844,7 +844,7 @@ class Background:
 def save(ldr_dir: str, report: Report, *, merge_after: float | None = None,
          run_id: str | None = None) -> None:
     """Attach machine facts only to the result owned by the specified run."""
-    from .store import atomic_json, publication_error, publication_lock
+    from .store import atomic_json, bounded_result, publication_error, publication_lock
     path = os.path.join(ldr_dir, "machine.json")
     try:
         with publication_lock(ldr_dir):
@@ -863,7 +863,7 @@ def save(ldr_dir: str, report: Report, *, merge_after: float | None = None,
                 current = json.load(handle)
             if current.get("status", {}).get("run_id") == run_id:
                 path = latest
-                atomic_json(path, data)
+                atomic_json(path, bounded_result(data, ldr_dir, os.path.join(ldr_dir, "runs", run_id, "last.json")))
     except (OSError, ValueError) as error:
         publication_error(run_id or "unknown", path, error)
 

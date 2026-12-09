@@ -143,8 +143,8 @@ def dump(directory, *, include_records=False, include_verdicts=False):
             result["verdicts"] = verdicts(connection, run)
     path = os.path.join(directory, ".ldr", "last.json")
     if os.path.exists(path):
-        with open(path, "rb") as handle:
-            document = clean(json.loads(handle.read()))
+        from ldr.store import read_result
+        document = clean(read_result(path))
         if include_records:
             status = document.get("status", {})
             status.get("reference", {}).pop("run_id", None)

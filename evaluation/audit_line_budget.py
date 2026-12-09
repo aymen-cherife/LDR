@@ -18,6 +18,7 @@ import sys as _sys
 from pathlib import Path as _Path
 
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+from ldr.store import read_result
 from ldr import processes  # noqa: E402
 
 LDR_ROOT = Path(__file__).resolve().parents[1]
@@ -64,7 +65,7 @@ def run(cwd, arguments, env, timeout):
 
 
 def measure(directory, gold):
-    result = json.loads((directory / ".ldr/last.json").read_text(encoding="utf-8"))
+    result = read_result(directory / ".ldr/last.json")
     stream = result["status"]["call_stream"]
     completed = stream["started"] - stream["unfinished"]
     if stream["stored"] != completed or stream["write_failed"]:

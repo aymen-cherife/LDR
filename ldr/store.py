@@ -171,10 +171,13 @@ def publish_result(directory, name, text, payload):
     path = os.path.join(directory, name + ".json")
     try:
         with publication_lock(directory):
-            if run_id:
-                owned = os.path.join(directory, "runs", run_id)
+            full_path = None
+            if run_id or len(json.dumps(payload, sort_keys=True, separators=(",", ":"))) >= 30_000:
+                import uuid
+                owned = os.path.join(directory, "runs", run_id or uuid.uuid4().hex)
                 path = os.path.join(owned, name + ".json")
                 atomic_json(path, payload)
+                full_path = path
                 path = os.path.join(owned, name + ".txt")
                 atomic_text(path, text)
                 started = time.time_ns()
@@ -195,9 +198,72 @@ def publish_result(directory, name, text, payload):
             path = os.path.join(directory, name + ".txt")
             atomic_text(path, text)
             path = os.path.join(directory, name + ".json")
-            atomic_json(path, payload)
+            atomic_json(path, bounded_result(payload, directory, full_path) if full_path else payload)
             if run_id:
                 path = pointer
                 atomic_json(path, {"run_id": run_id, "started_ns": started})
     except (OSError, sqlite3.Error, ValueError) as error:
         return publication_error(run_id or "unknown", path, error)
+
+
+def bounded_result(payload, directory, full_path):
+    """Bound the final mirror; the authoritative run file retains every value."""
+    from .summary import LIMIT
+    def encoded(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
+    original = encoded(payload)
+    if len(original) < LIMIT:
+        return payload
+    short = json.loads(original)
+    reference = {"path": os.path.relpath(full_path, directory),
+                 "characters": len(original)}
+    summary = short.get("summary") or {}
+    short["summary"] = summary
+    summary["limit_chars"] = LIMIT
+    summary["full_result"] = reference
+    moved = []
+    summary["moved"] = moved
+    while len(encoded(short)) >= LIMIT:
+        status = short.get("status", {})
+        candidates = [(("status", key), value) for key, value in status.items()
+                      if key not in ("run_id", "ok", "exit_code")
+                      and not (isinstance(value, dict) and "moved_to" in value)]
+        if not candidates:
+            candidates = [((key,), value) for key, value in short.items()
+                          if key not in ("status", "summary")
+                          and not (isinstance(value, dict) and "moved_to" in value)]
+        if not candidates:
+            return {"status": {key: status[key] for key in ("run_id", "ok", "exit_code") if key in status},
+                    "summary": {"limit_chars": LIMIT, "full_result": reference,
+                                "moved_parts": len(payload), "moved_characters": len(original)}}
+        path, value = max(candidates, key=lambda item: len(encoded(item[1])))
+        size = len(encoded(value))
+        marker = {"moved_to": reference["path"], "json_path": list(path), "characters": size}
+        if isinstance(value, (list, dict)):
+            marker["entries"] = len(value)
+        if isinstance(value, dict):
+            for key in ("total", "name"):
+                if key in value and isinstance(value[key], (int, str)):
+                    marker[key] = value[key]
+        target = short
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = marker
+        moved.append({"part": ".".join(path), "characters": size})
+    return short
+
+
+def expand_result(payload, directory):
+    reference = (payload.get("summary") or {}).get("full_result")
+    if not reference:
+        return payload
+    with open(os.path.join(directory, reference["path"]), encoding="utf-8") as handle:
+        full = json.load(handle)
+    if full.get("status", {}).get("run_id") != payload.get("status", {}).get("run_id"):
+        raise ValueError("full result belongs to another run")
+    return full
+
+
+def read_result(path):
+    with open(path, encoding="utf-8") as handle:
+        return expand_result(json.load(handle), os.path.dirname(os.fspath(path)))

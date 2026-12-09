@@ -360,8 +360,8 @@ def _mark(ldr_dir: str, run_id: str | None, matched: bool) -> None:
 
 def _latest_status(ldr_dir: str) -> dict:
     try:
-        with open(os.path.join(ldr_dir, "rerun.json"), encoding="utf-8") as handle:
-            return json.load(handle).get("status", {})
+        from .store import read_result
+        return read_result(os.path.join(ldr_dir, "rerun.json")).get("status", {})
     except (OSError, ValueError):
         return {}
 

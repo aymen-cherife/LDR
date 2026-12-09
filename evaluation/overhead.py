@@ -44,6 +44,7 @@ from pathlib import Path as _Path
 
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
 from ldr import processes  # noqa: E402
+from ldr.store import read_result  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -242,8 +243,7 @@ def noise(name, fixture, env):
     clean(root)
     timed(traced, root, env)
     timed(traced, root, env)
-    with open(root / ".ldr" / "last.json", encoding="utf-8") as handle:
-        reference = json.load(handle).get("status", {}).get("reference") or {}
+    reference = read_result(root / ".ldr" / "last.json").get("status", {}).get("reference") or {}
     detail = reference.get("changed_detail", {})
     return {
         "fixture": name,

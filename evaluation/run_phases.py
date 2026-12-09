@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import overhead
+from ldr.store import read_result
 from ldr import processes
 
 HERE = Path(__file__).resolve().parent
@@ -44,7 +45,7 @@ def one(root: Path, command: list[str], env: dict) -> dict:
         supervisor, = [json.loads(item.read_text(encoding="utf-8")) for item in path.glob("supervisor-*.json")]
 
     ldr = root / ".ldr"
-    status = json.loads((ldr / "last.json").read_text(encoding="utf-8"))["status"]
+    status = read_result(ldr / "last.json")["status"]
     states = [json.loads(path.read_text(encoding="utf-8")) for path in (ldr / "runs").glob("*/state.json")]
     state, = [row for row in states if row.get("store_run_id") == status["run_id"]]
     timing = status["timing"]

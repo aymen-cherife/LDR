@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path[:0] = [str(REPO / 'evaluation'), str(REPO)]
 import overhead
+from ldr.store import read_result
 from ldr import processes
 
 FIXTURE, READER, output = sys.argv[1:]
@@ -45,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix='ldr-hotpath-hook-') as tmp:
     with (out / 'run.log').open('w') as log:
         start = time.perf_counter(); result = processes.run(traced, cwd=root, env=env, stdout=log, stderr=log)
         wall = time.perf_counter() - start
-status = json.loads((root / '.ldr' / 'last.json').read_text())
+status = read_result(root / '.ldr' / 'last.json')
 program_wall = status['status']['timing']['execution_seconds']
 rows = []
 for path in sorted(out.glob('*.json')):

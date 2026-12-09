@@ -335,8 +335,8 @@ def _restore_frame_shortcut(args, parser, ldr_dir: str) -> None:
     """Restore a broad invocation for ``ldr inspect --frame-id N``."""
     result_path = os.path.join(ldr_dir, "last.json")
     try:
-        with open(result_path, encoding="utf-8") as handle:
-            payload = json.load(handle)
+        from .store import read_result
+        payload = read_result(result_path)
     except (FileNotFoundError, OSError, json.JSONDecodeError) as exc:
         parser.error(f"--frame-id requires a readable {result_path}: {exc}")
     frame = next(
@@ -639,8 +639,8 @@ def _record_untraced_time(args, ldr_dir: str, key: str) -> int:
     seconds = time.perf_counter() - started
     files: dict[str, str] = {}
     try:
-        with open(os.path.join(ldr_dir, "last.json"), encoding="utf-8") as handle:
-            previous = json.load(handle).get("status", {})
+        from .store import read_result
+        previous = read_result(os.path.join(ldr_dir, "last.json")).get("status", {})
         if previous.get("invocation_key") == key:
             files = previous.get("files", {})
     except (OSError, ValueError):
@@ -896,6 +896,8 @@ def _write_result(
 
 def _whole_section(payload: dict[str, Any], name: str, ldr_dir: str):
     """A part of the saved result in full: from SQLite when last.json holds only a cut of it."""
+    from .store import expand_result
+    payload = expand_result(payload, ldr_dir)
     whole = (payload.get("summary") or {}).get("whole_in") or {}
     if name in whole.get("names", ()) and whole.get("run_id"):
         try:

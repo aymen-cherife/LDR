@@ -293,7 +293,8 @@ class Sink:
         json_path = Path(run.directory) / f"{name}.json"
         text_path = json_path.with_suffix(".txt")
         try:
-            payload = json.loads(json_path.read_text(encoding="utf-8"))
+            from .store import read_result
+            payload = read_result(json_path)
         except (OSError, ValueError):
             payload = {}
         original = payload.get("status", {})
