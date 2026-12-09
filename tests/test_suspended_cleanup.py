@@ -208,7 +208,7 @@ def test_gc_cleanup_error_is_disclosed_by_the_callback_guard(monkeypatch):
     recorder = tracer.Recorder([])
     recorder._active = True
     tracer._recorders.add(recorder)
-    def fail():
+    def fail(**kwargs):
         raise ValueError("GC cleanup failed")
     monkeypatch.setattr(recorder, "_drain_generator_cleanup", fail)
     try:
@@ -219,3 +219,23 @@ def test_gc_cleanup_error_is_disclosed_by_the_callback_guard(monkeypatch):
         assert failures["entries"][0]["message"] == "GC cleanup failed"
     finally:
         recorder._active = False
+
+
+@pytest.mark.parametrize("callback", ("c_call", "gc", "thread"))
+def test_user_weakref_callback_cannot_retire_a_generator_before_its_finalizer(tmp_path, callback):
+    import sqlite3
+    action = {
+        "c_call": " sum([1,2])\n",
+        "gc": " gc.collect()\n",
+        "thread": " thread=threading.Thread(target=work)\n thread.start()\n thread.join()\n",
+    }[callback]
+    (tmp_path / "app.py").write_text(
+        "import gc,weakref,threading\nclosed=[]\n"
+        "def work():\n sum([1,2])\n"
+        "def notified(reference):\n" + action +
+        "def values(arg):\n try:\n  yield arg\n finally:\n  closed.append(True)\n"
+        "generator=values([1,2])\nreference=weakref.ref(generator,notified)\n"
+        "next(generator)\ndel generator\ngc.collect()\nassert closed==[True]\n")
+    launch(tmp_path, "run", "app.py", "--timeout=0")
+    with sqlite3.connect(tmp_path / ".ldr/traces.sqlite3") as connection:
+        assert connection.execute("SELECT error FROM call_records WHERE function LIKE '%:values'").fetchall() == [("GeneratorExit",)]

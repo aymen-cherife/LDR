@@ -206,22 +206,21 @@ def _frame_generator(frame):
 
 _recorders = WeakSet()
 _forked_process = False
-_gc_depth = 0
+_gc_epochs = []
 
 
 def _generator_collection(phase, info):
     # Cyclic GC clears weakrefs before running generator finalizers. Do not
     # retire their invocation until their real monitoring events have run.
-    global _gc_depth
     if phase == "start":
-        _gc_depth += 1
+        _gc_epochs.append(object())
     elif phase == "stop":
-        _gc_depth = max(0, _gc_depth - 1)
-        if not _gc_depth:
+        epoch = _gc_epochs.pop() if _gc_epochs else None
+        if not _gc_epochs:
             for recorder in list(_recorders):
                 if recorder._active and not recorder._forked:
                     try:
-                        recorder._drain_generator_cleanup()
+                        recorder._drain_generator_cleanup(collected=epoch)
                     except BaseException as error:
                         kind = type(error)
                         if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
@@ -880,6 +879,8 @@ class Recorder:
 
     def _on_start(self, code, offset):
         try:
+            if self._pending_generator_cleanup:
+                self._drain_generator_cleanup(sys._getframe(1).f_back, advanced=True)
             if self.call_stream is not None and not self.call_stream.keeping_details:
                 self._halt()
                 return
@@ -1068,15 +1069,27 @@ class Recorder:
         def gone(reference):
             recorder = owner()
             if recorder is not None and recorder._generator_refs.get(fid) is reference:
-                recorder._pending_generator_cleanup[fid] = reference
+                origin = sys._getframe(1)
+                recorder._pending_generator_cleanup[fid] = (
+                    reference, get_ident(), id(origin), origin.f_lasti,
+                    _gc_epochs[-1] if _gc_epochs else None)
         self._generator_refs[fid] = ref(generator, gone)
 
-    def _drain_generator_cleanup(self):
-        if self._forked or _gc_depth or not self._pending_generator_cleanup:
+    def _drain_generator_cleanup(self, frame=None, *, advanced=False, collected=None):
+        if self._forked or _gc_epochs or not self._pending_generator_cleanup:
             return
-        # Weak callbacks precede generator finalization, even for refcounted
-        # destruction. A subsequent C return (or GC stop) is after finalization.
-        for fid, reference in tuple(self._pending_generator_cleanup.items()):
+        thread = get_ident()
+        for fid, pending in tuple(self._pending_generator_cleanup.items()):
+            reference, owner, origin, instruction, epoch = pending
+            if owner != thread:
+                continue
+            if collected is not None:
+                if epoch is not collected:
+                    continue
+            elif frame is None or id(frame) != origin:
+                continue
+            elif advanced and frame.f_lasti == instruction:
+                continue  # still inside a user weakref callback at the same opcode
             self._retire_generator(fid, reference)
 
     def _retire_generator(self, fid, reference=None):
@@ -1084,7 +1097,8 @@ class Recorder:
             return
         stream_lock = self.call_stream.lock if self.call_stream is not None else _NO_CONTEXT
         with stream_lock, self._lifetime_lock:
-            if self._pending_generator_cleanup.get(fid) is reference:
+            pending = self._pending_generator_cleanup.get(fid)
+            if pending is not None and pending[0] is reference:
                 self._pending_generator_cleanup.pop(fid, None)
             if reference is not None and self._generator_refs.get(fid) is not reference:
                 return
@@ -1103,7 +1117,7 @@ class Recorder:
     def _on_c_return(self, code, offset, callable_, arg):
         try:
             self._closed_c_call(callable_, arg)
-            self._drain_generator_cleanup()
+            self._drain_generator_cleanup(sys._getframe(1))
         except BaseException as error:
             kind = type(error)
             if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):

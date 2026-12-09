@@ -143,3 +143,8 @@ existing callback-failure disclosure. Frame-ID ownership is rechecked under the 
 
 Status resolves supervisor state directories, including lookup by stored run ID;
 result-only owning directories do not replace the latest supervisor state.
+
+Deferred cleanup belongs to the thread and caller opcode that triggered destruction.
+A nested user weakref callback or another thread cannot retire it. Cleanup waits for
+that caller to advance, its C operation to return, or its own GC epoch to finish;
+a nested collection cannot retire a generator whose weak callback preceded it.
