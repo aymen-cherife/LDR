@@ -120,3 +120,8 @@ def check_call(command, **kwargs) -> int:
 
 def check_output(command, **kwargs):
     return subprocess.check_output(command, **_options(kwargs, skip=("stdout",)))
+
+
+def execv(path, args):
+    """Replace a POSIX fork child through the common process boundary."""
+    return os.execv(path, args)

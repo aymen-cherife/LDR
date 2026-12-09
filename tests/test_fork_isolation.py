@@ -2,6 +2,7 @@
 import os
 import pytest
 
+from ldr import processes
 from ldr.tracer import Recorder
 
 
@@ -109,7 +110,7 @@ def test_fork_then_exec_is_one_forked_child():
     try:
         pid = os.fork()
         if pid == 0:
-            os.execv(sys.executable, [sys.executable, "-c", "pass"])
+            processes.execv(sys.executable, [sys.executable, "-c", "pass"])
         _, status = os.waitpid(pid, 0)
         assert os.waitstatus_to_exitcode(status) == 0
     finally:
