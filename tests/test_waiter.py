@@ -247,3 +247,19 @@ def test_machine_marked_dead_run_keeps_supervisor_loss_diagnostic(tmp_path, monk
     stub_launcher(monkeypatch, make)
     assert waiter.run(["run", "app.py"], str(tmp_path)) == 2
     assert "is gone without a result" in capsys.readouterr().err
+
+
+def test_machine_marking_dead_between_waiter_reads_keeps_loss_diagnostic(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    directory = []
+    def make(rundir):
+        directory.append(rundir)
+        write_state(rundir, state="running", pid=os.getpid(), pid_start=0)
+        return 0, b""
+    stub_launcher(monkeypatch, make)
+    def alive(state):
+        machine.mark_dead(directory[0])
+        return False
+    monkeypatch.setattr(waiter, "_supervisor_alive", alive)
+    assert waiter.run(["run", "app.py"], str(tmp_path)) == 2
+    assert "is gone without a result" in capsys.readouterr().err

@@ -141,6 +141,8 @@ def run(argv: list[str], project_root: str) -> int:
                 out.drain()
                 err.drain()
                 if state.get("state") == "finished":
+                    if state.get("dead"):
+                        print(f"LDR: the supervisor of run {run_id} is gone without a result (see {rundir})", file=sys.stderr)
                     break
                 print(f"LDR: the supervisor of run {run_id} is gone without a result (see {rundir})", file=sys.stderr)
                 break
