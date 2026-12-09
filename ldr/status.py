@@ -12,7 +12,7 @@ import time
 
 from .supervisor import RUNS, read_state
 
-TAIL_LINES = 15
+
 
 
 def _find(ldr_dir: str, wanted: str | None) -> str | None:
@@ -31,13 +31,13 @@ def _find(ldr_dir: str, wanted: str | None) -> str | None:
     return None
 
 
-def _tail(path: str, lines: int) -> list[str]:
+def _output(path: str) -> list[str]:
     try:
         with open(path, "rb") as handle:
             data = handle.read()
     except OSError:
         return []
-    return data.decode("utf-8", "replace").splitlines()[-lines:]
+    return data.decode("utf-8", "replace").splitlines()
 
 
 def render(directory: str) -> str:
@@ -61,7 +61,7 @@ def render(directory: str) -> str:
             lines.append(state["message"])
         lines.append("result: .ldr/last.txt and .ldr/last.json")
     for name, label in (("stdout.log", "output"), ("stderr.log", "errors")):
-        tail = _tail(os.path.join(directory, name), TAIL_LINES)
+        tail = _output(os.path.join(directory, name))
         if tail:
             lines.append(f"{'end of ' if state.get('state') == 'finished' else 'latest '}{label}:")
             lines.extend(f"  {line}" for line in tail)

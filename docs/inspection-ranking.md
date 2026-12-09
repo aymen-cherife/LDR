@@ -132,3 +132,6 @@ Suspended invocations release strong receiver/frame references. Receiver sharing
 CPython 3.13+ can close a suspended generator without a Python return/unwind event. A C-return observer and weak generator ownership release its frame maps. Such records remain explicitly unfinished when no return event was observed; their retained entry evidence stays separate from live frame IDs. Cleanup never invents a return value.
 
 Final JSON size is checked again after every result producer, including machine-fact merge. Publication mirrors below 30,000 characters carry summary.full_result (relative path and character count) plus counts for relocated parts. Full fields remain in runs/<id>/last.json. Result readers expand that owning file and verify its run ID before using it; previous SQLite run_sections references remain supported.
+
+Completed `ldr status` output includes the retained stdout and stderr logs in full.
+LDR result and disclosure lines cannot displace the program's own output from a fixed tail.
