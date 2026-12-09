@@ -98,3 +98,22 @@ def test_macos_cpu_snapshot_is_one_query_with_birth_identity(monkeypatch):
     assert len(calls) == 1
     assert snapshot[42][0][1] == "python"
     assert snapshot[42][1] == 1.25
+
+
+def test_linux_snapshot_does_not_label_preexisting_zombies_as_run_exits(monkeypatch):
+    import builtins
+    import io
+    monkeypatch.setattr(machine, "DARWIN", False)
+    monkeypatch.setattr(machine, "WINDOWS", False)
+    monkeypatch.setattr(machine, "list_processes", lambda: [(42, 1, "dead"), (43, 1, "alive")])
+    monkeypatch.setattr(machine, "process_identity", lambda pid: None if pid == 42 else (100.0, "alive"))
+    monkeypatch.setattr(machine, "_cpu_seconds", lambda pid: 1.0)
+    original = builtins.open
+    def opened(path, *args, **kwargs):
+        if str(path) in ("/proc/42/stat", "/proc/43/stat"):
+            return io.BytesIO(b"42 (dead) Z 1" if "42" in str(path) else b"43 (alive) S 1")
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(builtins, "open", opened)
+    snapshot = machine.RunCpu._snapshot()
+    assert 42 not in snapshot
+    assert snapshot[43] == ((100.0, "alive"), 1.0)

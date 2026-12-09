@@ -705,6 +705,14 @@ def _ldr_pids(scan: dict) -> set[int]:
 
 # ---------------------------------------------------------------- with a run
 
+def _linux_zombie(pid):
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as handle:
+            return handle.read().rsplit(b")", 1)[1].split()[0] == b"Z"
+    except (OSError, IndexError):
+        return False
+
+
 class RunCpu:
     """Identity-checked CPU snapshots over the waiting command's run window."""
     def __init__(self):
@@ -737,7 +745,7 @@ class RunCpu:
                     continue
             return found
         return {pid: (process_identity(pid), _cpu_seconds(pid))
-                for pid, _, _ in list_processes()}
+                for pid, _, _ in list_processes() if WINDOWS or not _linux_zombie(pid)}
 
     def finish(self, state):
         after = self._snapshot()
