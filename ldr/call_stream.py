@@ -116,6 +116,7 @@ class CallStream:
         self._batch_ready = threading.Condition(self.lock)
         self._inflight = 0
         self.active = {}
+        self.retired = []
         self.next_ordinal = 0
         self.completed = 0
         self.uncomparable = 0
@@ -539,7 +540,7 @@ class CallStream:
                 "incomplete": self.incomplete,
                 "first_calls": self.store.first_calls,
                 "last_calls": self.store.last_calls,
-                "unfinished": len(self.active),
+                "unfinished": len(self.active) + len(self.retired),
                 "uncomparable": self.uncomparable,
                 "redacted": self.redacted,
                 "sketched": {
@@ -563,7 +564,7 @@ class CallStream:
             if self.store.capture_deep:
                 summary["deep"] = {
                     "matched": self.deep_started,
-                    "unfinished": len(self.deep),
+                    "unfinished": len(self.deep) + sum(entry[2] is not None for entry in self.retired),
                     "observed": self.deep_observed
                     + sum(timeline.observed for timeline in self.deep.values()),
                 }
@@ -582,6 +583,7 @@ class CallStream:
                         self.store.path, exc, self.fingerprinted, self.last_address
                     )
             self.active.clear()
+            self.retired.clear()
             self.deep.clear()
         try:
             self.store.finish_stream(self.worker, summary)

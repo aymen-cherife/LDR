@@ -1,0 +1,142 @@
+"""Suspended invocations release every recorder-owned per-frame entry."""
+import json
+import os
+import pytest
+from pathlib import Path
+
+from test_child_process import launch as original_launch, environment
+
+def launch(*args, **kwargs):
+    result = original_launch(*args, **kwargs)
+    status = json.loads((args[0] / ".ldr/last.json").read_text())["status"]
+    for name in ("native_failures", "native_capture_failures", "callback_failures"):
+        assert status[name]["total"] == 0, status[name]
+    return result
+
+
+
+def test_suspended_at_stop_leaves_no_per_frame_maps(tmp_path):
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    output = tmp_path / "maps.json"
+    (hooks / "sitecustomize.py").write_text(
+        "import os,json\n"
+        "if os.environ.get('LDR_RUN_CHILD') == '1':\n"
+        " from ldr.tracer import Recorder\n"
+        " old=Recorder.stop\n"
+        " def stop(self):\n"
+        "  old(self)\n"
+        "  names=('_size_rows','_receivers','_immutable_inputs','_timings','_mutable_evidence','_addresses','suspended','_suspended_receivers','_generator_refs')\n"
+        f"  with open({str(output)!r},'w') as handle: json.dump({{name:len(getattr(self,name)) for name in names}},handle)\n"
+        " Recorder.stop=stop\n")
+    (tmp_path / "app.py").write_text(
+        "def values(arg):\n yield arg\ngenerator=values([1,2])\nnext(generator)\n")
+    repo = Path(__file__).resolve().parents[1]
+    env = environment()
+    env["PYTHONPATH"] = os.pathsep.join((str(hooks), str(repo)))
+    launch(tmp_path, "run", "app.py", "--timeout=0", env=env)
+    assert json.loads(output.read_text()) == dict.fromkeys(
+        ("_size_rows", "_receivers", "_immutable_inputs", "_timings",
+         "_mutable_evidence", "_addresses", "suspended", "_suspended_receivers", "_generator_refs"), 0)
+
+
+@pytest.mark.parametrize("slotted", (False, True))
+def test_generator_receiver_cycle_is_not_kept_alive_by_the_recorder(tmp_path, slotted):
+    (tmp_path / "app.py").write_text(
+        "import gc,weakref\n"
+        "class Owner:\n"
+        + (" __slots__=('generator',)\n" if slotted else "")
+        + " def values(self):\n  yield 1\n"
+        "owner=Owner()\n"
+        "generator=owner.values()\n"
+        "owner.generator=generator\n"
+        "reference=weakref.ref(generator)\n"
+        "next(generator)\n"
+        "del owner,generator\n"
+        "gc.collect()\n"
+        "assert reference() is None\n")
+    launch(tmp_path, "run", "app.py", "--timeout=0")
+
+
+@pytest.mark.parametrize("mode", ("close", "gc", "async_close", "async_gc", "reuse"))
+def test_invocation_maps_are_released_before_another_frame_can_use_them(tmp_path, mode):
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    (hooks / "sitecustomize.py").write_text(
+        "import os,sys,types\n"
+        "if os.environ.get('LDR_RUN_CHILD') == '1':\n"
+        " from ldr import tracer\n"
+        " probe=types.ModuleType('c1_probe')\n"
+        " def verify(fid):\n"
+        "  for recorder in list(tracer._recorders):\n"
+        "   if recorder._active:\n"
+        "    for name in ('_size_rows','_receivers','_immutable_inputs','_timings','_mutable_evidence','suspended','_suspended_receivers','_generator_refs'):\n"
+        "     assert fid not in getattr(recorder,name),(name,getattr(recorder,name).get(fid),[(key,value[0].f_code.co_name) for key,value in recorder._receivers.items()])\n"
+        "    assert fid not in tracer._suspended_roots.get(recorder,{})\n"
+        "    if recorder.call_stream is not None:\n"
+        "     assert fid not in recorder.call_stream.active\n"
+        "     assert fid not in recorder.call_stream.deep\n"
+        " verify.__code__=verify.__code__.replace(co_filename='<c1-frame-probe>')\n"
+        " probe.verify=verify\n sys.modules['c1_probe']=probe\n")
+    source = (
+        "import gc,asyncio,weakref\nfrom c1_probe import verify\n"
+        "def values(arg):\n yield arg\n"
+        "async def avalues(arg):\n yield arg\n")
+    if mode.startswith("async"):
+        source += (
+            "async def main():\n"
+            " generator=avalues([1,2])\n await generator.__anext__()\n"
+            " fid=id(generator.ag_frame)\n")
+        if mode == "async_close":
+            source += " await generator.aclose()\n"
+        else:
+            source += " reference=weakref.ref(generator)\n del generator\n gc.collect()\n await asyncio.sleep(0)\n await asyncio.sleep(0)\n assert reference() is None\n"
+        source += " verify(fid)\nasyncio.run(main())\n"
+    elif mode == "reuse":
+        source += (
+            "seen=set()\nreused=False\n"
+            "for _ in range(256):\n"
+            " generator=values([1,2])\n next(generator)\n fid=id(generator.gi_frame)\n"
+            " reused=reused or fid in seen\n seen.add(fid)\n generator.close()\n"
+            " verify(fid)\n del generator\n"
+            "assert reused\n")
+    else:
+        source += "generator=values([1,2])\nnext(generator)\nfid=id(generator.gi_frame)\n"
+        if mode == "close":
+            source += "generator.close()\n"
+        else:
+            source += "reference=weakref.ref(generator)\ndel generator\ngc.collect()\nassert reference() is None\n"
+        source += "verify(fid)\n"
+    (tmp_path / "app.py").write_text(source)
+    repo = Path(__file__).resolve().parents[1]
+    env = environment()
+    env["PYTHONPATH"] = os.pathsep.join((str(hooks), str(repo)))
+    launch(tmp_path, "run", "app.py", "--timeout=0", env=env)
+
+
+def test_generator_owner_lookup_does_not_keep_an_extra_reference():
+    import sys
+    from ldr.tracer import _frame_generator
+    def values():
+        yield 1
+    generator = values()
+    frame = generator.gi_frame
+    before = sys.getrefcount(generator)
+    for _ in range(10):
+        owner = _frame_generator(frame)
+        assert owner is generator
+        del owner
+    assert sys.getrefcount(generator) == before
+
+
+def test_close_observer_failure_uses_the_existing_callback_guard(monkeypatch):
+    from ldr.tracer import Recorder
+    recorder = Recorder([])
+    def fail(*args):
+        raise ValueError("close observer failed")
+    monkeypatch.setattr(recorder, "_closed_c_call", fail)
+    recorder._on_c_return(test_close_observer_failure_uses_the_existing_callback_guard.__code__, 0, None, None)
+    failure = recorder.callback_failures()
+    assert failure["total"] == 1
+    assert failure["entries"][0]["event"] == "C_RETURN"
+    assert failure["entries"][0]["message"] == "close observer failed"

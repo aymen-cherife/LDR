@@ -126,3 +126,7 @@ the graph pre-pass and rendering. Other data, redaction and reference rules
 remain unchanged.
 
 Child-process coverage is disclosed in status.child_processes. Fork counts represent successful forks observed by os.register_at_fork in the recording parent. Other counts represent launch attempts and include failed launches; nested platform launch events within subprocess.Popen count once. Fork children disable inherited monitoring and transport before user code resumes. Audit registration or counting failure makes the attempt count unavailable with its reason. Multiprocessing spawn children on Linux and macOS on Python 3.12/3.13 raise no audit event and may be missing.
+
+Suspended invocations release strong receiver/frame references. Receiver sharing after a resume requires a surviving weak reference proving the original receiver; when that proof is unavailable the value is read in full. One invocation cleanup path releases size rows, receiver and immutable-input bookkeeping, timings, mutable evidence, suspended receiver metadata and roots after close, unwind, callback failure, or recorder stop. Suspended-at-stop timings are finalized before cleanup.
+
+CPython 3.13+ can close a suspended generator without a Python return/unwind event. A C-return observer and weak generator ownership release its frame maps. Such records remain explicitly unfinished when no return event was observed; their retained entry evidence stays separate from live frame IDs. Cleanup never invents a return value.

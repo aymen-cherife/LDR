@@ -182,6 +182,28 @@ def _after_fork_parent():
                 recorder._forked_children += 1
 
 
+_generator_api = None
+
+
+def _frame_generator(frame):
+    global _generator_api
+    if _generator_api is None:
+        import ctypes
+        get = ctypes.PYFUNCTYPE(ctypes.c_void_p, ctypes.py_object)(
+            ("PyFrame_GetGenerator", ctypes.pythonapi))
+        release = ctypes.PYFUNCTYPE(None, ctypes.c_void_p)(
+            ("Py_DecRef", ctypes.pythonapi))
+        _generator_api = get, release, ctypes
+    get, release, ctypes = _generator_api
+    pointer = get(frame)
+    if pointer is None:
+        return None
+    try:
+        return ctypes.cast(pointer, ctypes.py_object).value
+    finally:
+        release(pointer)
+
+
 _recorders = WeakSet()
 _forked_process = False
 
@@ -236,6 +258,8 @@ class Recorder:
         self._immutable_inputs = {}
         # Per live recorded call: (frame, receiver object or None, receiver not re-read).
         self._receivers: dict[int, tuple[object, object, bool]] = {}
+        self._suspended_receivers = {}
+        self._generator_refs = {}
         # Per live call: the walks its fingerprints made, until the call closes (size counter).
         self._size_rows: dict[int, list[tuple]] = {}
         # Entry state of caller-owned containers, for calls that keep detail when no tree is built.
@@ -814,9 +838,7 @@ class Recorder:
                     for child in entry.children:
                         if not any(known is child for known in children):
                             children.append(child)
-            for mapping in (self._timings, self._receivers, self._size_rows,
-                            self._immutable_inputs, self._mutable_evidence):
-                mapping.pop(fid, None)
+            self._release_frame(fid)
             if self.call_stream is not None:
                 with self.call_stream.lock:
                     self.call_stream.active.pop(fid, None)
@@ -848,6 +870,8 @@ class Recorder:
                 frame = sys._getframe(1)
             except Exception:
                 return
+            if id(frame) in self._generator_refs:
+                self._retire_generator(id(frame))
             at = perf_counter_ns()
             stack = _stack.get()
             parent = stack[0] if stack else None
@@ -1003,7 +1027,81 @@ class Recorder:
             stack = parent
         return None
 
+    def _track_generator(self, frame):
+        fid = id(frame)
+        if fid in self._generator_refs:
+            return
+        generator = _frame_generator(frame)
+        if generator is None:
+            return
+        owner = ref(self)
+        def gone(reference):
+            recorder = owner()
+            if recorder is not None and recorder._generator_refs.get(fid) is reference:
+                recorder._retire_generator(fid)
+        self._generator_refs[fid] = ref(generator, gone)
+
+    def _retire_generator(self, fid):
+        if self._forked:
+            return
+        entry = self.suspended.get(fid)
+        if isinstance(entry, Node):
+            timing = self._timings.get(fid)
+            if timing is not None:
+                self._set_node_timing(entry, timing.snapshot(perf_counter_ns(), complete=False))
+        if self.call_stream is not None:
+            with self.call_stream.lock:
+                active = self.call_stream.active.pop(fid, None)
+                deep = self.call_stream.deep.pop(fid, None)
+                if active is not None:
+                    self.call_stream.retired.append((active, self._size_rows.get(fid, ()), deep))
+        self._release_frame(fid)
+
+    def _on_c_return(self, code, offset, callable_, arg):
+        try:
+            self._closed_c_call(callable_, arg)
+        except BaseException as error:
+            kind = type(error)
+            if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
+                raise
+            self._callback_failed(code, "C_RETURN", error, sys._getframe(1))
+
+    def _closed_c_call(self, callable_, arg):
+        # CPython 3.13 can close a suspended generator without a Python return
+        # or unwind event. Keep the record explicitly unfinished, without keeping
+        # its dead frame ID active.
+        import types
+        if callable_ is types.GeneratorType.close:
+            generator = arg
+        elif type(callable_) is types.BuiltinMethodType and callable_.__name__ == "close":
+            generator = callable_.__self__
+        else:
+            return
+        if type(generator) is not types.GeneratorType or generator.gi_frame is not None:
+            return
+        for fid, reference in tuple(self._generator_refs.items()):
+            if reference() is generator and self._generator_refs.get(fid) is reference:
+                self._retire_generator(fid)
+
+    def _release_frame(self, fid):
+        """Release this invocation's recorder-owned data after evidence is transferred."""
+        for mapping in (self._size_rows, self._receivers, self._immutable_inputs,
+                        self._timings, self._mutable_evidence, self._suspended_receivers, self._generator_refs):
+            mapping.pop(fid, None)
+        entry = self.suspended.pop(fid, None)
+        if isinstance(entry, _Shadow):
+            self._addresses.pop(entry.address, None)
+        roots = _suspended_roots.get(self)
+        if roots is not None:
+            roots.pop(fid, None)
+
     def _close(self, code, frame, timing, *, error=None, return_value=None):
+        try:
+            return self._close_frame(code, frame, timing, error=error, return_value=return_value)
+        finally:
+            self._release_frame(id(frame))
+
+    def _close_frame(self, code, frame, timing, *, error=None, return_value=None):
         matched = self._matching_stack(frame)
         if matched is None:
             self._size_rows.pop(id(frame), None)
@@ -1133,6 +1231,14 @@ class Recorder:
                 return
             parent_stack, entry, root = matched
             self.suspended[id(frame)] = entry
+            receiver = self._receivers.pop(id(frame), None)
+            if receiver is not None:
+                try:
+                    held = ref(receiver[1])
+                except TypeError:
+                    held = None
+                self._suspended_receivers[id(frame)] = (held, receiver[2])
+            self._track_generator(frame)
             _stack.set(parent_stack)
         except BaseException as error:
             kind = type(error)
@@ -1164,6 +1270,10 @@ class Recorder:
 
     def _resumed(self, code, frame):
         fid = id(frame)
+        receiver = self._suspended_receivers.pop(fid, None)
+        if receiver is not None:
+            held, skipped = receiver
+            self._receivers[fid] = (frame, held() if held is not None else None, skipped)
         if code in self._deep_codes:
             self.call_stream.resume_deep(frame)
         timing = self._timings.get(fid)
@@ -1243,6 +1353,8 @@ class Recorder:
             events.PY_THROW: self._on_throw,
             events.PY_UNWIND: self._on_unwind,
         }
+        if sys.version_info >= (3, 13):
+            callbacks[events.C_RETURN] = self._on_c_return
         self._global_lines = bool(
             self.focus_frame
             or (self.call_stream is not None and self.call_stream.store.capture_lines)
@@ -1254,7 +1366,8 @@ class Recorder:
                 mon.register_callback(tool_id, event, callback)
             mon.set_events(
                 tool_id,
-                sum(event for event in callbacks if self._global_lines or event != events.LINE),
+                sum(event for event in callbacks if (self._global_lines or event != events.LINE) and event != events.C_RETURN)
+                | (events.CALL if events.C_RETURN in callbacks else 0),
             )
             self._registered_events = list(callbacks)
         except Exception:
@@ -1316,7 +1429,12 @@ class Recorder:
                 timing = self._timings.get(fid)
                 if timing is not None:
                     self._set_node_timing(entry, timing.snapshot(stopped, complete=False))
-        self.suspended.clear()
+        frames = set(self.suspended)
+        for mapping in (self._size_rows, self._receivers, self._immutable_inputs,
+                        self._timings, self._mutable_evidence, self._suspended_receivers, self._generator_refs):
+            frames.update(mapping)
+        for fid in frames:
+            self._release_frame(fid)
         _suspended_roots.pop(self, None)
         self._addresses.clear()
         self._timings.clear()
