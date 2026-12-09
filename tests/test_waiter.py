@@ -234,3 +234,16 @@ def test_a_check_ready_only_at_run_end_is_printed_once(tmp_path, monkeypatch, ca
     monkeypatch.setattr(machine, "save", lambda *args, **kwargs: None)
     assert waiter.run(["run", "app.py"], str(tmp_path)) == 7
     assert capsys.readouterr().out.count("[ldr] machine: ready") == 1
+
+
+def test_machine_marked_dead_run_keeps_supervisor_loss_diagnostic(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    identity = machine.process_identity(os.getpid())
+    def make(directory):
+        write_state(directory, state="finished", dead=True, pid=os.getpid(),
+                    pid_start=identity[0], exit_code=2,
+                    message="LDR marked this run dead: its supervisor process was gone without a result")
+        return 0, b""
+    stub_launcher(monkeypatch, make)
+    assert waiter.run(["run", "app.py"], str(tmp_path)) == 2
+    assert "is gone without a result" in capsys.readouterr().err

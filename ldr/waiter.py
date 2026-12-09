@@ -133,6 +133,8 @@ def run(argv: list[str], project_root: str) -> int:
             if check.ready() and not check.printed and state.get("first_call_s") is not None:
                 check.print_once(state)
             if state.get("state") == "finished":
+                if state.get("dead"):
+                    print(f"LDR: the supervisor of run {run_id} is gone without a result (see {rundir})", file=sys.stderr)
                 break
             if not _supervisor_alive(state):
                 state = read_state(rundir) or state  # the last word, in case it was written as it exited
