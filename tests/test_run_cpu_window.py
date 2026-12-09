@@ -12,6 +12,10 @@ def test_cpu_window_has_no_fixed_sleep_and_checks_process_identity(monkeypatch):
     monkeypatch.setattr(machine, "list_processes", lambda: [(42, 1, "python")])
     monkeypatch.setattr(machine, "process_identity", lambda pid: (100.0, "python"))
     monkeypatch.setattr(machine, "_cpu_seconds", lambda pid: next(cpus))
+    # Test interval arithmetic at the snapshot boundary on every OS. macOS
+    # collects one batched ps result instead of calling per-PID readers.
+    monkeypatch.setattr(machine.RunCpu, "_snapshot", staticmethod(
+        lambda: {42: (machine.process_identity(42), machine._cpu_seconds(42))}))
     window = machine.RunCpu()
     sample, facts = window.finish({})
     assert sample["processes"][42] == 15.0
@@ -25,6 +29,10 @@ def test_cpu_window_discloses_exited_processes_and_pid_reuse(monkeypatch):
     identity = [100.0]
     monkeypatch.setattr(machine, "process_identity", lambda pid: (identity[0], "python"))
     monkeypatch.setattr(machine, "_cpu_seconds", lambda pid: 10.0)
+    # Test interval arithmetic at the snapshot boundary on every OS. macOS
+    # collects one batched ps result instead of calling per-PID readers.
+    monkeypatch.setattr(machine.RunCpu, "_snapshot", staticmethod(
+        lambda: {42: (machine.process_identity(42), machine._cpu_seconds(42))}))
     window = machine.RunCpu()
     identity[0] = 200.0
     sample, facts = window.finish({"program_pid": 99})
