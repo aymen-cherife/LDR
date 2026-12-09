@@ -324,17 +324,22 @@ def _write_died_result(directory, status, message):
 
 class _Client:
     def __init__(self, token):
+        self.owner_pid = os.getpid()
         address, key = token.rsplit("|", 1)
         self.connection = Client(address, authkey=bytes.fromhex(key))
         self.lock = threading.Lock()
         self._requests = threading.Lock()
 
     def send(self, message):
+        if os.getpid() != self.owner_pid:
+            raise OSError("forked child cannot use the parent recording connection")
         data = marshal.dumps(message)
         with self.lock:
             self.connection.send_bytes(data)
 
     def request(self, message):
+        if os.getpid() != self.owner_pid:
+            raise OSError("forked child cannot use the parent recording connection")
         data = marshal.dumps(message)
         # Replies remain ordered, while one-way writes need only the send lock.
         with self._requests:

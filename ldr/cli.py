@@ -108,6 +108,8 @@ def _record(
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous_handler)
         recorder.stop()
+    if recorder._forked:
+        return recorder
     if recorder.escaped_exception is None and recorder.runner_exception is not None:
         recorder.escaped_exception = recorder.runner_exception
     recorder.finalize(
@@ -714,6 +716,7 @@ def _status(recorder: Recorder) -> dict[str, Any]:
         "ok": recorder.exit_code == 0 and not recorder.crashed,
         "exit_code": recorder.exit_code,
         "crashed": recorder.crashed,
+        "child_processes": recorder.child_processes(),
         "crash_summary": recorder.crash_summary,
         "trace_truncated": recorder.truncated,
         "recorded_nodes": recorder.n_nodes,
@@ -1360,6 +1363,8 @@ def main(argv=None) -> int:
         _write_result(message, payload, ldr_dir)
         print(message, file=sys.stderr)
         return 2
+    if recorder._forked:
+        return recorder.exit_code
     execution_finished = time.perf_counter()
     execution_finished_at = time.time()
 
@@ -1420,6 +1425,15 @@ def main(argv=None) -> int:
             status["call_stream"]["first_calls"] = store.first_calls
             status["call_stream"]["last_calls"] = store.last_calls
             status["fingerprint"] = _fingerprint_status(stream_summaries)
+            child_counts = [entry["child_processes"] for entry in stream_summaries if entry.get("child_processes")]
+            if child_counts:
+                errors = [entry["audit_error"] for entry in child_counts if entry.get("audit_error")]
+                status["child_processes"] = {
+                    "forked_children": sum(entry["forked_children"] for entry in child_counts),
+                    "other_launch_attempts": (None if errors else sum(entry["other_launch_attempts"] for entry in child_counts)),
+                    "audit_error": "; ".join(errors) if errors else None,
+                    "note": child_counts[0]["note"]}
+
             failures = {}
             for summary in stream_summaries:
                 for entry in (summary.get("fingerprint", {}).get("native_failures", {}).get("entries", [])):
@@ -1585,6 +1599,14 @@ def main(argv=None) -> int:
         if repro := status.get("reproducibility"):
             if "error" not in repro:
                 redaction_note += _reproducibility_line(repro)
+        children = status.get("child_processes")
+        if children:
+            attempts = children["other_launch_attempts"]
+            redaction_note += (f"{children['forked_children']} forked children, "
+                               f"{attempts if attempts is not None else 'unavailable'} other launch attempts: not recorded.\n"
+                               f"{children['note']}.\n")
+            if children["audit_error"]:
+                redaction_note += f"CHILD AUDIT: {children['audit_error']}.\n"
         if status.get("callback_failures", {}).get("total", 0):
             redaction_note += (f"CALLBACK CAPTURE: {status['callback_failures']['total']} failure(s); "
                                "remaining capture for affected calls was lost. "

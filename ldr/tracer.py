@@ -12,9 +12,10 @@ import linecache
 import os
 import sys
 from _thread import get_ident
+from threading import Lock, local
 from dataclasses import dataclass, field
 from itertools import count
-from weakref import ref, WeakKeyDictionary
+from weakref import ref, WeakKeyDictionary, WeakSet
 from time import perf_counter_ns
 
 from contextlib import nullcontext
@@ -126,6 +127,85 @@ def python_version_message() -> str | None:
     )
 
 
+CHILD_PROCESS_NOTE = ("multiprocessing spawn children on Linux and macOS on Python "
+                      "3.12/3.13 raise no audit event and may be missing")
+_launch_local = local()
+_launch_audit_installed = False
+_launch_audit_ready = False
+_launch_audit_error = None
+_launch_probe = object()
+
+
+def _audit_child_launch(event, args):
+    global _launch_audit_ready, _launch_audit_error
+    if event == "ldr.child_launch_probe" and args and args[0] is _launch_probe:
+        _launch_audit_ready = True
+        return
+    if event not in ("subprocess.Popen", "os.posix_spawn",
+                     "_winapi.CreateProcess", "_posixsubprocess.fork_exec"):
+        return
+    try:
+        frame = sys._getframe(1)
+        if event == "subprocess.Popen":
+            _launch_local.popen = (id(frame), frame.f_code)
+        else:
+            root = getattr(_launch_local, "popen", None)
+            while frame is not None:
+                if root == (id(frame), frame.f_code):
+                    return
+                frame = frame.f_back
+        for recorder in list(_recorders):
+            if recorder._active and not recorder._forked:
+                with recorder._child_count_lock:
+                    recorder._launch_attempts += 1
+    except Exception as error:
+        _launch_audit_error = capture_error(error)
+
+
+def _install_child_audit():
+    global _launch_audit_installed, _launch_audit_error
+    if not _launch_audit_installed:
+        _launch_audit_installed = True
+        try:
+            sys.addaudithook(_audit_child_launch)
+            sys.audit("ldr.child_launch_probe", _launch_probe)
+            if not _launch_audit_ready:
+                _launch_audit_error = "an existing audit hook prevented registration"
+        except Exception as error:
+            _launch_audit_error = capture_error(error)
+
+
+def _after_fork_parent():
+    for recorder in list(_recorders):
+        if recorder._active and not recorder._forked:
+            with recorder._child_count_lock:
+                recorder._forked_children += 1
+
+
+_recorders = WeakSet()
+_forked_process = False
+
+
+def _after_fork_child():
+    global _forked_process
+    _forked_process = True
+    for recorder in list(_recorders):
+        if recorder._tool_id is not None:
+            sys.monitoring.set_events(recorder._tool_id, 0)
+            for code in recorder._deep_codes:
+                sys.monitoring.set_local_events(recorder._tool_id, code, 0)
+            for event in recorder._registered_events:
+                sys.monitoring.register_callback(recorder._tool_id, event, None)
+            sys.monitoring.free_tool_id(recorder._tool_id)
+            recorder._tool_id = None
+        recorder._active = False
+        recorder._forked = True
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_child, after_in_parent=_after_fork_parent)
+
+
 class Recorder:
     def __init__(
         self,
@@ -139,6 +219,10 @@ class Recorder:
         build_tree: bool = True,
         uncapped: list[str] | None = None,
     ):
+        self._forked = _forked_process
+        self._child_count_lock = Lock()
+        self._forked_children = 0
+        self._launch_attempts = 0
         self.scope = [os.path.realpath(p) for p in scope]
         self.project_root = os.path.realpath(project_root or os.getcwd())
         self.display_root = os.path.realpath(display_root or os.getcwd())
@@ -669,6 +753,12 @@ class Recorder:
             node.timing = timing
             node.ms = timing["elapsed_ms"]
 
+    def child_processes(self):
+        with self._child_count_lock:
+            return {"forked_children": self._forked_children,
+                    "other_launch_attempts": self._launch_attempts if _launch_audit_error is None else None,
+                    "audit_error": _launch_audit_error, "note": CHILD_PROCESS_NOTE}
+
     def callback_failures(self):
         entries = [
             {"exception": key[0], "message": key[1], "function": key[2],
@@ -1129,6 +1219,9 @@ class Recorder:
         )
 
     def start(self) -> None:
+        if self._forked or _forked_process:
+            return
+        _recorders.add(self)
         unsupported = python_version_message()
         if unsupported:
             raise RuntimeError(unsupported)
@@ -1176,8 +1269,10 @@ class Recorder:
         if self.call_stream is not None:
             self.call_stream.preview_of = self._late_preview
             self.call_stream._callback_failures = self.callback_failures
+            self.call_stream._child_processes = self.child_processes
             self._quiet_thread = self.call_stream.flusher_ident
         self._active = True
+        _install_child_audit()
 
     def _fold(self, nodes: list[Node]) -> list[Node]:
         """Replace generator-expression and lambda calls by their children."""

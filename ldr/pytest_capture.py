@@ -38,6 +38,8 @@ class RuntimeCapture:
 
     def begin_test(self, item, prefix="", partition=""):
         """Make the test's node id the root of its call addresses."""
+        if getattr(self.recorder, "_forked", False):
+            return
         function = getattr(item, "function", None)
         code = getattr(function, "__code__", None)
         self.recorder.begin_test(f"{prefix}{encode_node_id(item.nodeid)}", code, partition)
@@ -67,7 +69,7 @@ class RuntimeCapture:
             self.flush_tests()
 
     def flush_tests(self):
-        if self.store is not None and self.started:
+        if not getattr(self.recorder, "_forked", False) and self.store is not None and self.started:
             rows, self.started = self.started, []
             self._save(lambda: self.store.save_tests(self.worker, rows))
 
@@ -81,7 +83,7 @@ class RuntimeCapture:
     def pytest_collection_finish(self, session):
         """The tests are known: the previous run is the latest one that shares a test with this one."""
         stream = getattr(self.recorder, "call_stream", None)
-        if stream is not None and session.items:
+        if not getattr(self.recorder, "_forked", False) and stream is not None and session.items:
             stream.load_previous_for_tests(
                 [item.nodeid for item in session.items],
                 replicated=bool(getattr(self, "prefix", "")),
@@ -89,6 +91,8 @@ class RuntimeCapture:
 
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session, exitstatus):
+        if getattr(self.recorder, "_forked", False):
+            return
         self.flush_tests()
 
     def pytest_runtest_protocol(self, item, nextitem):
@@ -128,6 +132,8 @@ class WorkerCapture(RuntimeCapture):
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_sessionfinish(self, session, exitstatus):
+        if getattr(self.recorder, "_forked", False):
+            return
         self.flush_tests()
         self.numpy_hook.remove()
         self.recorder.stop()

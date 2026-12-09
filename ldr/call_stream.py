@@ -151,6 +151,7 @@ class CallStream:
         self.preview_of = None
         self.flusher_ident = None
         self._callback_failures = None
+        self._child_processes = None
         _open_rows(self)
         if getattr(store, "remote", False):
             flusher = threading.Thread(target=self._flush_periodically, name="ldr-flush", daemon=True)
@@ -550,6 +551,7 @@ class CallStream:
                 "write_failed": self.write_failed,
                 "calls": dict(sorted(self.counts.items(), key=lambda item: (-item[1], item[0]))[:50]),
                 "native_capture_failures": call_capture.failures(),
+                "child_processes": self._child_processes() if self._child_processes else None,
                 "callback_failures": self._callback_failures() if self._callback_failures else {"total": 0, "entries": []},
                 "fingerprint": {
                     "native_failures": native_failures(),

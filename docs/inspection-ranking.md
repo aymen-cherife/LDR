@@ -124,3 +124,5 @@ expanded. Instances defined by `ldr` or `ldr.*` render as
 `<ldr internal QUALNAME>` and are never expanded. These rules apply both to
 the graph pre-pass and rendering. Other data, redaction and reference rules
 remain unchanged.
+
+Child-process coverage is disclosed in status.child_processes. Fork counts represent successful forks observed by os.register_at_fork in the recording parent. Other counts represent launch attempts and include failed launches; nested platform launch events within subprocess.Popen count once. Fork children disable inherited monitoring and transport before user code resumes. Audit registration or counting failure makes the attempt count unavailable with its reason. Multiprocessing spawn children on Linux and macOS on Python 3.12/3.13 raise no audit event and may be missing.
