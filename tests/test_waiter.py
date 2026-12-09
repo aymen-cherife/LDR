@@ -254,7 +254,8 @@ def test_machine_marking_dead_between_waiter_reads_keeps_loss_diagnostic(tmp_pat
     # This test forces the checker's state transition in alive(), below. A
     # second uncontrolled checker would race the same temporary file on Windows.
     monkeypatch.setattr(machine.Background, "_work", lambda self:
-                        setattr(self, "report", machine.Report(context="run")))
+                        setattr(self, "report", machine.Report(context="run",
+                            facts={"python": {"version": sys.version.split()[0], "venv": None}})))
     directory = []
     def make(rundir):
         directory.append(rundir)
