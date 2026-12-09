@@ -28,6 +28,7 @@ def test_suspended_at_stop_leaves_no_per_frame_maps(tmp_path):
         "  old(self)\n"
         "  names=('_size_rows','_receivers','_immutable_inputs','_timings','_mutable_evidence','_addresses','suspended','_suspended_receivers','_generator_refs')\n"
         f"  with open({str(output)!r},'w') as handle: json.dump({{name:len(getattr(self,name)) for name in names}},handle)\n"
+        " stop.__code__=stop.__code__.replace(co_filename='<c1-frame-probe>')\n"
         " Recorder.stop=stop\n")
     (tmp_path / "app.py").write_text(
         "def values(arg):\n yield arg\ngenerator=values([1,2])\nnext(generator)\n")
