@@ -206,6 +206,31 @@ def _frame_generator(frame):
 
 _recorders = WeakSet()
 _forked_process = False
+_gc_depth = 0
+
+
+def _generator_collection(phase, info):
+    # Cyclic GC clears weakrefs before running generator finalizers. Do not
+    # retire their invocation until their real monitoring events have run.
+    global _gc_depth
+    if phase == "start":
+        _gc_depth += 1
+    elif phase == "stop":
+        _gc_depth = max(0, _gc_depth - 1)
+        if not _gc_depth:
+            for recorder in list(_recorders):
+                if recorder._active and not recorder._forked:
+                    try:
+                        recorder._drain_generator_cleanup()
+                    except BaseException as error:
+                        kind = type(error)
+                        if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
+                            raise
+                        recorder._callback_failed(_generator_collection.__code__, "GC_STOP", error, None)
+
+
+import gc as _gc
+_gc.callbacks.append(_generator_collection)
 
 
 def _after_fork_child():
@@ -262,6 +287,7 @@ class Recorder:
         self._receivers: dict[int, tuple[object, object, bool]] = {}
         self._suspended_receivers = {}
         self._generator_refs = {}
+        self._pending_generator_cleanup = {}
         self._lifetime_lock = RLock()
         # Per live call: the walks its fingerprints made, until the call closes (size counter).
         self._size_rows: dict[int, list[tuple]] = {}
@@ -1042,14 +1068,24 @@ class Recorder:
         def gone(reference):
             recorder = owner()
             if recorder is not None and recorder._generator_refs.get(fid) is reference:
-                recorder._retire_generator(fid, reference)
+                recorder._pending_generator_cleanup[fid] = reference
         self._generator_refs[fid] = ref(generator, gone)
+
+    def _drain_generator_cleanup(self):
+        if self._forked or _gc_depth or not self._pending_generator_cleanup:
+            return
+        # Weak callbacks precede generator finalization, even for refcounted
+        # destruction. A subsequent C return (or GC stop) is after finalization.
+        for fid, reference in tuple(self._pending_generator_cleanup.items()):
+            self._retire_generator(fid, reference)
 
     def _retire_generator(self, fid, reference=None):
         if self._forked:
             return
         stream_lock = self.call_stream.lock if self.call_stream is not None else _NO_CONTEXT
         with stream_lock, self._lifetime_lock:
+            if self._pending_generator_cleanup.get(fid) is reference:
+                self._pending_generator_cleanup.pop(fid, None)
             if reference is not None and self._generator_refs.get(fid) is not reference:
                 return
             entry = self.suspended.get(fid)
@@ -1067,6 +1103,7 @@ class Recorder:
     def _on_c_return(self, code, offset, callable_, arg):
         try:
             self._closed_c_call(callable_, arg)
+            self._drain_generator_cleanup()
         except BaseException as error:
             kind = type(error)
             if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
@@ -1093,7 +1130,7 @@ class Recorder:
     def _release_frame(self, fid):
         """Release this invocation's recorder-owned data after evidence is transferred."""
         for mapping in (self._size_rows, self._receivers, self._immutable_inputs,
-                        self._timings, self._mutable_evidence, self._suspended_receivers, self._generator_refs):
+                        self._timings, self._mutable_evidence, self._suspended_receivers, self._generator_refs, self._pending_generator_cleanup):
             mapping.pop(fid, None)
         entry = self.suspended.pop(fid, None)
         if isinstance(entry, _Shadow):
@@ -1277,6 +1314,7 @@ class Recorder:
 
     def _resumed(self, code, frame):
         fid = id(frame)
+        self._pending_generator_cleanup.pop(fid, None)
         receiver = self._suspended_receivers.pop(fid, None)
         if receiver is not None:
             held, skipped = receiver
@@ -1438,7 +1476,7 @@ class Recorder:
                     self._set_node_timing(entry, timing.snapshot(stopped, complete=False))
         frames = set(self.suspended)
         for mapping in (self._size_rows, self._receivers, self._immutable_inputs,
-                        self._timings, self._mutable_evidence, self._suspended_receivers, self._generator_refs):
+                        self._timings, self._mutable_evidence, self._suspended_receivers, self._generator_refs, self._pending_generator_cleanup):
             frames.update(mapping)
         for fid in frames:
             self._release_frame(fid)

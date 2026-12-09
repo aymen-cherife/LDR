@@ -26,7 +26,7 @@ def test_suspended_at_stop_leaves_no_per_frame_maps(tmp_path):
         " old=Recorder.stop\n"
         " def stop(self):\n"
         "  old(self)\n"
-        "  names=('_size_rows','_receivers','_immutable_inputs','_timings','_mutable_evidence','_addresses','suspended','_suspended_receivers','_generator_refs')\n"
+        "  names=('_size_rows','_receivers','_immutable_inputs','_timings','_mutable_evidence','_addresses','suspended','_suspended_receivers','_generator_refs','_pending_generator_cleanup')\n"
         f"  with open({str(output)!r},'w') as handle: json.dump({{name:len(getattr(self,name)) for name in names}},handle)\n"
         " stop.__code__=stop.__code__.replace(co_filename='<c1-frame-probe>')\n"
         " Recorder.stop=stop\n")
@@ -38,7 +38,7 @@ def test_suspended_at_stop_leaves_no_per_frame_maps(tmp_path):
     launch(tmp_path, "run", "app.py", "--timeout=0", env=env)
     assert json.loads(output.read_text()) == dict.fromkeys(
         ("_size_rows", "_receivers", "_immutable_inputs", "_timings",
-         "_mutable_evidence", "_addresses", "suspended", "_suspended_receivers", "_generator_refs"), 0)
+         "_mutable_evidence", "_addresses", "suspended", "_suspended_receivers", "_generator_refs", "_pending_generator_cleanup"), 0)
 
 
 @pytest.mark.parametrize("slotted", (False, True))
@@ -71,7 +71,7 @@ def test_invocation_maps_are_released_before_another_frame_can_use_them(tmp_path
         " def verify(fid):\n"
         "  for recorder in list(tracer._recorders):\n"
         "   if recorder._active:\n"
-        "    for name in ('_size_rows','_receivers','_immutable_inputs','_timings','_mutable_evidence','suspended','_suspended_receivers','_generator_refs'):\n"
+        "    for name in ('_size_rows','_receivers','_immutable_inputs','_timings','_mutable_evidence','suspended','_suspended_receivers','_generator_refs','_pending_generator_cleanup'):\n"
         "     assert fid not in getattr(recorder,name),(name,getattr(recorder,name).get(fid),[(key,value[0].f_code.co_name) for key,value in recorder._receivers.items()])\n"
         "    assert fid not in tracer._suspended_roots.get(recorder,{})\n"
         "    if recorder.call_stream is not None:\n"
@@ -180,3 +180,42 @@ def test_late_close_observer_cannot_remove_a_new_owner_of_the_frame_id():
     assert recorder._generator_refs[fid] is reference
     assert recorder._size_rows[fid] == ("new",)
     assert stream.active[fid] == ("new",)
+
+
+@pytest.mark.parametrize("cyclic", (False, True))
+def test_weak_owner_cleanup_preserves_observed_generator_finalization(tmp_path, cyclic):
+    import sqlite3
+    (tmp_path / "app.py").write_text(
+        "import gc\nclosed=[]\n"
+        "def values(arg):\n"
+        " try:\n  yield arg\n"
+        " finally:\n  closed.append(True)\n"
+        "generator=values([1,2])\nnext(generator)\n"
+        + ("cycle=[generator]\ncycle.append(cycle)\ndel cycle\n" if cyclic else "")
+        + "del generator\ngc.collect()\nassert closed==[True]\n")
+    launch(tmp_path, "run", "app.py", "--timeout=0")
+    with sqlite3.connect(tmp_path / ".ldr/traces.sqlite3") as connection:
+        rows = connection.execute(
+            "SELECT error FROM call_records WHERE function LIKE '%:values'"
+        ).fetchall()
+        assert rows == [("GeneratorExit",)]
+        sizes = connection.execute("SELECT COUNT(*) FROM value_sizes").fetchone()[0]
+        assert sizes > 0
+
+
+def test_gc_cleanup_error_is_disclosed_by_the_callback_guard(monkeypatch):
+    from ldr import tracer
+    recorder = tracer.Recorder([])
+    recorder._active = True
+    tracer._recorders.add(recorder)
+    def fail():
+        raise ValueError("GC cleanup failed")
+    monkeypatch.setattr(recorder, "_drain_generator_cleanup", fail)
+    try:
+        tracer._generator_collection("stop", {})
+        failures = recorder.callback_failures()
+        assert failures["total"] == 1
+        assert failures["entries"][0]["event"] == "GC_STOP"
+        assert failures["entries"][0]["message"] == "GC cleanup failed"
+    finally:
+        recorder._active = False

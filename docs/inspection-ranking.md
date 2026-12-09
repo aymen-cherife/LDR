@@ -135,3 +135,8 @@ Final JSON size is checked again after every result producer, including machine-
 
 Completed `ldr status` output includes the retained stdout and stderr logs in full.
 LDR result and disclosure lines cannot displace the program's own output from a fixed tail.
+
+Weak generator callbacks schedule cleanup after finalization: observed throw/unwind
+events keep their invocation state until recording completes. A C-return observer or
+GC-stop drains invocations that produced no terminal event; cleanup errors use the
+existing callback-failure disclosure. Frame-ID ownership is rechecked under the locks.
