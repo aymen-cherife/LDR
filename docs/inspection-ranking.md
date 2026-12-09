@@ -1,303 +1,134 @@
-"""Default-mode overhead on five fixtures: plain run against `ldr`, one run of each.
+# Inspection ranking in LDR 0.5.2
 
-    python evaluation/overhead.py [--work DIR] [--only NAME ...]
-                                  [--ldr CHECKOUT] [--noise] [--json]
+LDR's broad trace should answer a narrow agent question: **which observed
+invocation is worth one focused rerun?** It must not pretend that one failing
+execution proves where the defect is.
 
-Fixtures (every one is downloaded into the work directory and pinned; none is copied
-into this repository):
+## Signals used
 
-    attrs    attrs 26.1.0 (MIT), a subset of its own tests     small-call library
-    flask    Flask 3.1.3 (BSD-3), its own tests                framework
-    rich     rich 15.0.0 (MIT, GitHub tag; the sdist has no tests), 9 test files   object-heavy
-    toolz    toolz 1.0.0 (BSD-3), its own tests                extreme: many tiny calls
-    orders   tests/fixtures/order_workflow with 20,000 orders  extreme: worst case
-    rich-scaled  the rich run at 1/100 of the calls, same types, sizes and roles  (rich_scaled.py)
+Each completed frame receives a deterministic score from evidence in the
+current execution. When production frames exist, test-source candidates are
+removed from the final shortlist:
 
-The libraries' dependencies go into a virtual environment in the work directory from
-evaluation/bench-requirements.txt. The library under test is not installed there; its
-source runs from the unpacked archive, so it is project code for LDR.
+1. whether the frame is structurally on the failed execution branch;
+2. how recently it completed relative to the observed failure;
+3. whether an unhandled exception was recorded in the frame;
+4. whether a mutable argument kept its identity but changed representation
+   during the call;
+5. a penalty for highly repetitive functions;
+6. a penalty for common diagnostic noise such as display/serialization helpers
+   and tracing/logging setup.
 
-Every run is a fresh process. Plain and traced rounds are interleaved, and the .ldr
-directory is removed before each traced run. Wall time includes interpreter start-up.
+Words shared between a function's name (or its captured values) and the error
+text are **not** a signal. On a real probe that overlap ranked the actual
+culprit last, so the signals were removed. The replacement ranking method waits
+for Bench 0.
 
---noise runs the same code twice and reports how many stored tables or answers differ
-(see dump_run.py); it must be 0. --ldr measures another checkout of LDR (for before
-and after comparisons).
-"""
+Calls of the same function are collapsed to their strongest invocation. LDR
+returns at most three suggestions and omits candidates more than 30 points
+behind the strongest one instead of filling the list with weak guesses. Every
+JSON suggestion contains the component evidence, score, portable frame id, and
+short id used by `ldr inspect --frame-id N`.
 
-from __future__ import annotations
+The weights are product heuristics, not learned probabilities. They are kept
+small, explicit, deterministic, and covered by behavioral tests so benchmark
+cases cannot silently become special rules.
 
-import argparse
-import csv
-import json
-import os
-import random
-import shutil
-import subprocess
-import sys
-import tarfile
-import tempfile
-import time
-from pathlib import Path
-import sys as _sys
-from pathlib import Path as _Path
+The mutable-input signal is intentionally narrow. LDR records it only for
+common built-in mutable containers whose object identity is unchanged from
+entry to exit. This avoids calling a local parameter rebind a caller-visible
+mutation. The evidence remains a bounded representation change, not a formal
+alias analysis or proof of defect.
 
-_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
-from ldr import processes  # noqa: E402
-from ldr.store import read_result  # noqa: E402
+## Research basis and limits
 
-REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-ORDERS = 20_000
-RICH_TAG = "https://github.com/Textualize/rich/archive/refs/tags/v15.0.0.tar.gz"
-NAMES = ["attrs", "flask", "rich", "toolz", "orders", "rich-scaled"]
+- [Dynamic program slicing](https://doi.org/10.1145/93548.93576) motivates
+  prioritizing statements and calls that actually executed for this input over
+  every location that could theoretically matter. LDR 0.5.2 records call-tree
+  and selected local-state evidence; it does **not** compute a formal dynamic
+  dependence graph or claim to return a dynamic slice.
+- [Cause transitions](https://doi.org/10.1145/1062455.1062522) motivates the
+  focused rerun's ordered local-state transitions. The paper compares failing
+  and passing states; LDR's single-run ranking is deliberately weaker and does
+  not call its transitions causal.
+- [Fault localization using textual similarities](https://arxiv.org/abs/1211.2858)
+  motivated an earlier identifier-overlap signal. It is removed (see
+  above); the reference is kept as history.
+- [The Whyline](https://doi.org/10.1145/1368088.1368130) motivates grounding
+  explanations in observed behavior instead of asking the agent to invent a
+  source-level cause before inspecting runtime evidence.
+- [Holmes](https://www.microsoft.com/en-us/research/publication/holmes-effective-statistical-debugging-via-efficient-path-profiling/)
+  demonstrates the value of path correlations across several runs. LDR does
+  not expose Ochiai-like or statistical suspiciousness because one failing run
+  has no passing population from which such a score could honestly be derived.
 
-ATTRS_TESTS = [
-    "test_validators.py", "test_converters.py", "test_dunders.py", "test_next_gen.py",
-    "test_filters.py", "test_hooks.py", "test_init_subclass.py", "test_setattr.py",
-    "test_slots.py", "test_annotations.py",
-]
-FLASK_SKIP = [
-    "tests/test_cli.py::test_get_version", "tests/test_reqctx.py::test_bad_environ_raises_bad_request",
-]
-# The whole rich suite is not usable here: LDR had recorded 409,000 calls after 30 minutes
-# (plain: 13 s), because rich calls pass large Console and theme objects around and nothing
-# caps the fingerprint walk. This subset keeps the cheap files, the pathological test_table
-# and test_columns, and object-heavy test_console and test_pretty.
-RICH_TESTS = [
-    "test_text", "test_segment", "test_style", "test_markup", "test_table", "test_tree",
-    "test_columns", "test_console", "test_pretty",
-]
+## What the agent may conclude
 
+The agent may say that a frame is a strong next inspection because LDR observed
+it on the failed branch, near the failure, or mutating an input in place.
+It may not say that LDR proved that frame contains the bug. A focused state
+transition is direct evidence of a value change at a statement; the causal
+interpretation still requires program semantics, source reading, and a normal
+regression test.
 
-def environment(ldr: Path, root: Path | None = None) -> dict[str, str]:
-    path = [str(ldr), str(REPO / "evaluation")]  # evaluation: bench_plugin.py
-    if root is not None and (root / "src").is_dir():
-        path.append(str(root / "src"))
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(path))
-    env.pop("VIRTUAL_ENV", None)
-    # The order fixture reads these; the key is a fake credential that LDR must redact.
-    env.update(EXPORT_API_KEY="fixture-export-key-596841", EXPORT_RATE="100")
-    return env
+## Next evidence upgrade
+
+The next principled ranking upgrade is paired passing/failing evidence. Once
+LDR can align multiple comparable runs, it can add path/value contrasts and
+statistical signals without disguising a single execution heuristic as fault
+localization science.
 
 
-def bench_python(work: Path) -> str:
-    venv = work / "benchenv"
-    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    if not python.exists():
-        processes.run([sys.executable, "-m", "venv", str(venv)], check=True)
-        processes.run(
-            [str(python), "-m", "pip", "install", "-q", "-r", str(REPO / "evaluation" / "bench-requirements.txt")],
-            check=True,
-        )
-    return str(python)
+## Stored state text and shared objects
+
+Focused local state and mutable-argument before/after evidence use the same
+complete, side-effect-free structural text renderer. Within one rendered value,
+a container or object with children is expanded at its first occurrence. A later
+occurrence is written as `<same object as PATH>`; it refers to the full expansion,
+not to a shortened preview. Leaves and empty containers retain their old text.
+An ancestor cycle still renders as `<cycle>`, exactly as before.
+
+Paths start at `$`. Sequence and set positions append `[index]`; dictionary
+keys append `.keys[index]` and values append `.values[index]`, using insertion
+order. Named object fields append `.field`; positional fields append `[index]`.
+Each rendering starts a new reference scope. Objects are retained until that
+rendering finishes so an address cannot be reused for an unrelated object.
+Named-secret and value redaction remain unchanged; redacted values are never
+expanded to produce a reference.
+
+Stored state remains text, not executable Python. Inspection, tree rendering,
+behavioral diffs, and JSON reports preserve the back-reference text verbatim;
+they do not expand references or evaluate their paths. Existing state without
+repeated child-bearing objects retains its previous bytes. No signature encoding,
+transport, database schema, or storage representation changes.
 
 
-def unpack(work: Path, python: str, name: str, version: str, github: str | None = None) -> Path:
-    root = work / "src" / f"{name.lower()}-{version}"
-    if root.exists():
-        return root
-    download = work / "dl"
-    download.mkdir(parents=True, exist_ok=True)
-    if github:
-        archive = download / f"{name.lower()}-v{version}.tar.gz"
-        processes.run(["curl", "-sL", "-o", str(archive), github], check=True)
-    else:
-        processes.run(
-            [python, "-m", "pip", "download", f"{name}=={version}", "--no-binary", ":all:",
-             "--no-deps", "-q", "-d", str(download)],
-            check=True,
-        )
-        archive = next(download.glob(f"{name.lower()}-{version}.tar.gz"))
-    with tarfile.open(archive) as source:
-        source.extractall(work / "src", filter="data")
-    # Archives keep the authors' file times. Some temporary-directory cleanups remove files
-    # by age, which deleted every source file of an unpacked fixture once; touch them.
-    for path in root.rglob("*"):
-        os.utime(path)
-    return root
+Set state first makes an explicit-stack graph pre-pass, holding strong references,
+counting incoming edges by identity and propagating shared-object reachability
+backwards. Sets whose elements reach no shared object retain sorted element text.
+Otherwise elements use (status, v2 digest) order from fingerprint_details with
+its standard comparison ceiling and active reader. Complete digests sort before
+partial (`+`) digests, then by digest bytes.
+Each element is rendered once. Nested sets use the same rule. Equal keys that
+reach shared state keep iteration order and carry
+`<id-order group FIRST..LAST>` and `</id-order group>` around exactly the
+group, using zero-based element positions; paths entering such a group
+carry that mark too. Equal-key trees need no label. Cycles remain `<cycle>`.
+Redaction and the signature encoding are unchanged.
 
 
-def pytest_fixture(work, name, version, paths, passthrough, github=None, package=None):
-    python = bench_python(work)
-    root = unpack(work, python, package or name, version, github)
-    plain = [python, "-m", "pytest", *paths, "-q", "-p", "no:cacheprovider", *passthrough]
-    traced = [python, "-m", "ldr", "pytest", *paths, "--", "-p", "no:cacheprovider", *passthrough]
-    return root, plain, traced
+State namespace leaves: classes (including custom metaclasses) use module and
+qualname; functions and methods use their callable module and qualname; modules
+use their name. Their dictionaries, globals, closures and namespaces are not
+expanded. Instances defined by `ldr` or `ldr.*` render as
+`<ldr internal QUALNAME>` and are never expanded. These rules apply both to
+the graph pre-pass and rendering. Other data, redaction and reference rules
+remain unchanged.
 
+Child-process coverage is disclosed in status.child_processes. Fork counts represent successful forks observed by os.register_at_fork in the recording parent. Other counts represent launch attempts and include failed launches; nested platform launch events within subprocess.Popen count once. Fork children disable inherited monitoring and transport before user code resumes. Audit registration or counting failure makes the attempt count unavailable with its reason. Multiprocessing spawn children on Linux and macOS on Python 3.12/3.13 raise no audit event and may be missing.
 
-def build(work: Path, name: str):
-    if name == "attrs":
-        paths = [f"tests/{test}" for test in ATTRS_TESTS]
-        return pytest_fixture(work, "attrs", "26.1.0", paths, ["--hypothesis-seed=0", "-p", "bench_plugin"])
-    if name == "flask":
-        skip = [arg for item in FLASK_SKIP for arg in ("--deselect", item)]
-        return pytest_fixture(work, "Flask", "3.1.3", ["tests"], skip)
-    if name == "rich":
-        paths = [f"tests/{test}.py" for test in RICH_TESTS]
-        return pytest_fixture(work, "rich", "15.0.0", paths, [], github=RICH_TAG)
-    if name == "toolz":
-        return pytest_fixture(work, "toolz", "1.0.0", ["toolz/tests"], [])
-    if name == "rich-scaled":
-        import rich_scaled
+Suspended invocations release strong receiver/frame references. Receiver sharing after a resume requires a surviving weak reference proving the original receiver; when that proof is unavailable the value is read in full. One invocation cleanup path releases size rows, receiver and immutable-input bookkeeping, timings, mutable evidence, suspended receiver metadata and roots after close, unwind, callback failure, or recorder stop. Suspended-at-stop timings are finalized before cleanup.
 
-        # LDR_RICH_SCALED_SPEC: another spec (made with `rich_scaled.py extract --divisor N --spec FILE`).
-        other = os.environ.get("LDR_RICH_SCALED_SPEC")
-        root = work / ("rich-scaled-" + Path(other).stem if other else "rich-scaled")
-        spec_path = Path(other) if other else None
-        rich_scaled.calibrate(spec_path)
-        rich_scaled.generate(root, spec_path)
-        return root, [sys.executable, "app.py"], [sys.executable, "-m", "ldr", "run", "app.py"]
-    root = work / "orders"
-    if not (root / "orders.csv").exists():
-        root.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(REPO / "tests" / "fixtures" / "order_workflow" / "app.py", root / "app.py")
-        rng = random.Random(7)
-        with open(root / "orders.csv", "w", newline="", encoding="utf-8") as handle:
-            writer = csv.writer(handle)
-            writer.writerow(["order_id", "quantity", "cents"])
-            for index in range(ORDERS):
-                writer.writerow([f"ORD{index:06d}", rng.randint(1, 9), rng.randint(50, 900)])
-    return root, [sys.executable, "app.py"], [sys.executable, "-m", "ldr", "run", "app.py"]
+CPython 3.13+ can close a suspended generator without a Python return/unwind event. A C-return observer and weak generator ownership release its frame maps. Such records remain explicitly unfinished when no return event was observed; their retained entry evidence stays separate from live frame IDs. Cleanup never invents a return value.
 
-
-def timed(command: list[str], cwd: Path, env: dict[str, str]) -> float:
-    started = time.perf_counter()
-    result = processes.run(command, cwd=cwd, env=env, capture_output=True, text=True)
-    elapsed = time.perf_counter() - started
-    if result.returncode != 0:
-        raise SystemExit(f"{' '.join(command)} failed in {cwd}:\n{result.stdout[-1500:]}\n{result.stderr[-1500:]}")
-    return elapsed
-
-
-def clean(root: Path) -> None:
-    """Remove the previous benchmark recording and test cache."""
-    for leftover in (".ldr", ".hypothesis"):
-        path = root / leftover
-        try:
-            shutil.rmtree(path)
-        except FileNotFoundError:
-            if path.exists():
-                raise
-
-
-def measure(name, fixture, env):
-    root, plain, traced = fixture
-    clean(root)
-    plain_time = timed(plain, root, env)
-    clean(root)
-    traced_time = timed(traced, root, env)
-    return {
-        "fixture": name,
-        "plain_s": round(plain_time, 3),
-        "ldr_s": round(traced_time, 3),
-        "ldr_added_s": round(traced_time - plain_time, 3),
-        "ratio": round(traced_time / plain_time, 2),
-    }
-
-
-def _calls(database: Path) -> dict:
-    import sqlite3
-    from contextlib import closing
-
-    with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as connection:
-        run = connection.execute("SELECT id FROM runs ORDER BY started_ns DESC LIMIT 1").fetchone()[0]
-        return {
-            frame_id: (function, bytes(signature))
-            for frame_id, function, signature in connection.execute(
-                "SELECT frame_id, function, signature FROM call_records WHERE run_id = ?", (run,)
-            )
-        }
-
-
-def noise(name, fixture, env):
-    """Run the same code twice under LDR and count what differs, and in which functions.
-
-    The code itself can be nondeterministic (an id-based __hash__, an unseeded random
-    generator); LDR then records that faithfully, so the differing calls are listed by
-    function for the reader to judge. A fixture with a deterministic program gives 0.
-    """
-    from collections import Counter
-
-    root, _, traced = fixture
-    # LDR picks a random hash seed when none is set (Phase 2 rule 6), which reorders sets
-    # between two runs of the same code. The check pins it, as a user could.
-    env = dict(env, PYTHONHASHSEED="0")
-    dumps, calls = [], []
-    for _ in range(2):
-        clean(root)
-        timed(traced, root, env)
-        result = processes.run(
-            [sys.executable, str(REPO / "evaluation" / "dump_run.py"), str(root)],
-            capture_output=True, text=True, check=True,
-        )
-        dumps.append(json.loads(result.stdout))
-        calls.append(_calls(root / ".ldr" / "traces.sqlite3"))
-    different = [key for key in sorted(set(dumps[0]) | set(dumps[1])) if dumps[0].get(key) != dumps[1].get(key)]
-    first, second = calls
-    changed = [key for key in first if key in second and first[key] != second[key]]
-    causes = Counter(first[key][0] for key in changed)
-    # The same code twice more, as two recorded runs: the second is compared with the first by
-    # the run itself. Every difference is reported; when both runs executed
-    # identical files, each carries the note "also varied across 2 runs with no edit".
-    clean(root)
-    timed(traced, root, env)
-    timed(traced, root, env)
-    reference = read_result(root / ".ldr" / "last.json").get("status", {}).get("reference") or {}
-    detail = reference.get("changed_detail", {})
-    return {
-        "fixture": name,
-        "learned_differing_calls": sum(item[0] for item in detail.values()),
-        "learned_calls_with_note": sum(item[1] for item in detail.values()),
-        "fixture": name,
-        "differences": len(different),
-        "which": different,
-        "calls": len(first),
-        "calls_only_in_one_run": len(first.keys() ^ second.keys()),
-        "calls_differing": len(changed),
-        "top_functions": causes.most_common(3),
-    }
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--work", default=os.path.join(tempfile.gettempdir(), "ldr-overhead"))
-    parser.add_argument("--only", nargs="+", choices=NAMES)
-    parser.add_argument("--ldr", default=str(REPO), help="checkout of LDR to measure")
-    parser.add_argument("--noise", action="store_true", help="A/A check instead of timing")
-    parser.add_argument("--json", action="store_true")
-    args = parser.parse_args()
-    work = Path(args.work)
-    results = []
-    for name in args.only or NAMES:
-        fixture = build(work, name)
-        env = environment(Path(args.ldr), fixture[0])
-        if args.noise:
-            results.append(noise(name, fixture, env))
-        else:
-            results.append(measure(name, fixture, env))
-        item = results[-1]
-        if not args.json:
-            if args.noise:
-                print(
-                    f"{item['fixture']:8s} A/A against the previous run: {item['learned_differing_calls']} calls "
-                    f"differ, {item['learned_calls_with_note']} carry the note; plain A/A: "
-                    f"{item['calls_differing']} of {item['calls']} calls differ, "
-                    f"{item['calls_only_in_one_run']} only in one run; tables {item['which']}; "
-                    f"top functions {item['top_functions']}",
-                    flush=True,
-                )
-            else:
-                print(
-                    f"{item['fixture']:8s} plain {item['plain_s']:6.2f}s  "
-                    f"ldr {item['ldr_s']:6.2f}s  ratio {item['ratio']:5.2f}x  "
-                    f"LDR adds {item['ldr_added_s']:6.2f}s",
-                    flush=True,
-                )
-    if args.json:
-        print(json.dumps(results, indent=2))
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+Final JSON size is checked again after every result producer, including machine-fact merge. Publication mirrors below 30,000 characters carry summary.full_result (relative path and character count) plus counts for relocated parts. Full fields remain in runs/<id>/last.json. Result readers expand that owning file and verify its run ID before using it; previous SQLite run_sections references remain supported.
