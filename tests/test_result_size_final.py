@@ -1,5 +1,6 @@
 """The final published JSON stays bounded after every producer writes."""
 import json
+import os
 from ldr import machine
 from ldr.cli import _write_result
 
@@ -67,7 +68,7 @@ def test_owning_file_preserves_sections_before_preview_trimming(tmp_path):
     full = json.loads((tmp_path / "runs/full-sections/last.json").read_text())
     assert full["frame_index"] == index
     assert len((tmp_path / "last.json").read_text()) < 30_000
-    assert short["summary"]["full_result"]["path"] == "runs/full-sections/last.json"
+    assert short["summary"]["full_result"]["path"] == os.path.join("runs", "full-sections", "last.json")
     assert read_result(tmp_path / "last.json")["frame_index"] == index
 
 
