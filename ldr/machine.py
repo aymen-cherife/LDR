@@ -863,7 +863,11 @@ def save(ldr_dir: str, report: Report, *, merge_after: float | None = None,
                 current = json.load(handle)
             if current.get("status", {}).get("run_id") == run_id:
                 path = latest
-                atomic_json(path, bounded_result(data, ldr_dir, os.path.join(ldr_dir, "runs", run_id, "last.json")))
+                current["status"]["machine"] = report.data()
+                reference = (current.get("summary") or {}).get("full_result")
+                if reference is not None:
+                    reference["characters"] = len(json.dumps(data, sort_keys=True, separators=(",", ":")))
+                atomic_json(path, bounded_result(current, ldr_dir, os.path.join(ldr_dir, "runs", run_id, "last.json")))
     except (OSError, ValueError) as error:
         publication_error(run_id or "unknown", path, error)
 

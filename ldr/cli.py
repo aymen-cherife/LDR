@@ -888,9 +888,9 @@ def _write_result(
                 pass
         short["summary"]["whole_in"]["stored"] = stored
         if not stored:
-            short["summary"]["whole_in"]["note"] = "the whole parts could not be stored for this run"
+            short["summary"]["whole_in"]["note"] = "SQLite section copies could not be stored; the complete result is in summary.full_result.path"
     from .store import publish_result
-    publish_result(ldr_dir, name, text, short)
+    publish_result(ldr_dir, name, text, short, full_payload=payload if sections else None)
     return text_path, json_path
 
 

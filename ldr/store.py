@@ -161,7 +161,7 @@ def publication_error(run_id, path, error):
     return message
 
 
-def publish_result(directory, name, text, payload):
+def publish_result(directory, name, text, payload, *, full_payload=None):
     """Save the run result before publishing its latest pointer and mirrors."""
     import sqlite3
     from pathlib import Path
@@ -172,11 +172,11 @@ def publish_result(directory, name, text, payload):
     try:
         with publication_lock(directory):
             full_path = None
-            if run_id or len(json.dumps(payload, sort_keys=True, separators=(",", ":"))) >= 30_000:
+            if run_id or full_payload is not None or len(json.dumps(payload, sort_keys=True, separators=(",", ":"))) >= 30_000:
                 import uuid
                 owned = os.path.join(directory, "runs", run_id or uuid.uuid4().hex)
                 path = os.path.join(owned, name + ".json")
-                atomic_json(path, payload)
+                atomic_json(path, payload if full_payload is None else full_payload)
                 full_path = path
                 path = os.path.join(owned, name + ".txt")
                 atomic_text(path, text)
@@ -198,6 +198,13 @@ def publish_result(directory, name, text, payload):
             path = os.path.join(directory, name + ".txt")
             atomic_text(path, text)
             path = os.path.join(directory, name + ".json")
+            if full_payload is not None and full_path:
+                payload = dict(payload)
+                summary = dict(payload.get("summary") or {})
+                payload["summary"] = summary
+                summary["full_result"] = {
+                    "path": os.path.relpath(full_path, directory),
+                    "characters": len(json.dumps(full_payload, sort_keys=True, separators=(",", ":")))}
             atomic_json(path, bounded_result(payload, directory, full_path) if full_path else payload)
             if run_id:
                 path = pointer
@@ -218,6 +225,9 @@ def bounded_result(payload, directory, full_path):
     reference = {"path": os.path.relpath(full_path, directory),
                  "characters": len(original)}
     summary = short.get("summary") or {}
+    previous = summary.get("full_result") or {}
+    if previous.get("path") == reference["path"]:
+        reference["characters"] = previous["characters"]
     short["summary"] = summary
     summary["limit_chars"] = LIMIT
     summary["full_result"] = reference

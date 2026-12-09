@@ -153,3 +153,8 @@ Weak callbacks enqueue only weak ownership tokens in thread-local storage. GC
 cleanup cannot mutate recorder dictionaries while a signature walk is reading them.
 Completed GC epochs are drained at the next safe boundary, with ownership rechecked;
 this changes cleanup scheduling, not the signature encoder or its bytes.
+
+The owning result file is written from the complete payload before any preview
+trimming. A trimmed mirror points to that file even when SQLite section copies
+are unavailable. Machine facts update the full file and bound the existing preview
+again; reported full-file character counts include that final merge.

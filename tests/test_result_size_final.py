@@ -54,3 +54,46 @@ def test_legacy_result_without_a_summary_reference_remains_readable(tmp_path):
     path = tmp_path / "last.json"
     path.write_text(json.dumps(payload))
     assert read_result(path) == payload
+
+
+def test_owning_file_preserves_sections_before_preview_trimming(tmp_path):
+    from ldr.store import read_result
+    index = {"frames": [{"id": number, "text": "x" * 900} for number in range(80)],
+             "functions": [], "total": 80, "truncated": False}
+    payload = {"status": {"run_id": "full-sections", "ok": True, "exit_code": 0},
+               "frame_index": index}
+    _write_result("whole sections", payload, str(tmp_path))
+    short = json.loads((tmp_path / "last.json").read_text())
+    full = json.loads((tmp_path / "runs/full-sections/last.json").read_text())
+    assert full["frame_index"] == index
+    assert len((tmp_path / "last.json").read_text()) < 30_000
+    assert short["summary"]["full_result"]["path"] == "runs/full-sections/last.json"
+    assert read_result(tmp_path / "last.json")["frame_index"] == index
+
+
+def test_sections_without_a_stored_run_id_still_have_a_complete_file(tmp_path):
+    from ldr.store import read_result
+    findings = [{"text": "x" * 1000, "index": index} for index in range(80)]
+    _write_result("without a store", {"status": {"ok": False}, "findings": findings}, str(tmp_path))
+    short = json.loads((tmp_path / "last.json").read_text())
+    path = tmp_path / short["summary"]["full_result"]["path"]
+    assert path.is_file()
+    assert json.loads(path.read_text())["findings"] == findings
+    assert read_result(tmp_path / "last.json")["findings"] == findings
+    assert len((tmp_path / "last.json").read_text()) < 30_000
+
+
+def test_machine_merge_preserves_full_sections_and_their_preview(tmp_path):
+    from ldr.store import read_result
+    index = {"frames": [{"id": number, "text": "x" * 900} for number in range(80)],
+             "functions": [], "total": 80, "truncated": False}
+    _write_result("whole sections", {"status": {"run_id": "merged-sections"}, "frame_index": index}, str(tmp_path))
+    before = json.loads((tmp_path / "last.json").read_text())["frame_index"]
+    report = machine.Report(facts={"python": {"version": "test", "venv": None}})
+    machine.save(str(tmp_path), report, run_id="merged-sections")
+    short = json.loads((tmp_path / "last.json").read_text())
+    full = tmp_path / short["summary"]["full_result"]["path"]
+    assert short["summary"]["full_result"]["characters"] == len(full.read_text())
+    assert short["frame_index"] == before
+    assert read_result(tmp_path / "last.json")["frame_index"] == index
+    assert len((tmp_path / "last.json").read_text()) < 30_000

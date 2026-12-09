@@ -39,8 +39,9 @@ LDR preserves the test runner's exit status and writes:
 - `.ldr/last.json` — a short summary for agents and tooling, always under 30,000
   characters. When a part of the result is too long (many frames, findings or
   suggestions) it keeps the first entries and a `summary` block says which parts
-  were cut and how many entries each had. The whole parts are in
-  `.ldr/traces.sqlite3`, table `run_sections`, under the run's `status.run_id`.
+  were cut and how many entries each had. `summary.full_result` points to the
+  complete `.ldr/runs/<status.run_id>/last.json`, written before preview trimming.
+  SQLite `run_sections` copies remain available for existing readers.
 - `.ldr/last.txt` — a compact human-readable trace
 - `.ldr/traces.sqlite3` — recorded call history keyed by `status.run_id` in the JSON result
 
@@ -287,4 +288,4 @@ Fork children disable inherited recording before using locks or transport and ne
 
 Generator and coroutine bookkeeping is released after close, unwind, garbage collection and recorder stop. Suspended receivers are weakly held so recording cannot keep a receiver-generator cycle alive. Unfinished record counts also include generators closed by CPython without a Python return/unwind monitoring event; these records have no invented return value.
 
-The final serialized last.json remains below 30,000 characters after machine facts merge. Oversized fields stay whole in the owning run result; summary.full_result gives its relative path and full serialized character count, and summary.moved names each relocated part with its character count. Each relocated value points to its JSON path in that file. LDR inspection, rerun and evaluation readers follow the reference automatically. The authoritative run file is complete for the publication; existing run_sections references still provide sections shortened before publication.
+The final serialized last.json remains below 30,000 characters after machine facts merge. Oversized fields stay whole in the owning run result; summary.full_result gives its relative path and full serialized character count, and summary.moved names each relocated part with its character count. Each relocated value points to its JSON path in that file. LDR inspection, rerun and evaluation readers follow the reference automatically. The authoritative run file retains the complete payload before preview trimming, including when SQLite section copies are unavailable. Existing run_sections references remain readable.
