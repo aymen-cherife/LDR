@@ -82,3 +82,19 @@ def test_recorded_program_cpu_reaches_the_run_fact(tmp_path):
     assert program == state["program_cpu"]
     assert program["pid"] == state["program_pid"]
     assert program["identity"] == state["program_identity"]
+
+
+def test_macos_cpu_snapshot_is_one_query_with_birth_identity(monkeypatch):
+    from types import SimpleNamespace
+    calls = []
+    monkeypatch.setattr(machine, "DARWIN", True)
+    def run(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(stdout="42 1 Wed Dec 09 10:00:00 2026 00:01.25 /usr/bin/python\n")
+    monkeypatch.setattr(machine.processes, "run", run)
+    monkeypatch.setattr(machine, "list_processes", lambda: [(42, 1, "python")])
+    monkeypatch.setattr(machine, "process_identity", lambda pid: (_ for _ in ()).throw(AssertionError("per-process ps")))
+    snapshot = machine.RunCpu._snapshot()
+    assert len(calls) == 1
+    assert snapshot[42][0][1] == "python"
+    assert snapshot[42][1] == 1.25

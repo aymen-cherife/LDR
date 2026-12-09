@@ -74,9 +74,11 @@ class Report:
         self.processes = []
         if self.sample:
             ours = _ldr_pids(scan_runs(self.ldr_dir)) if self.ldr_dir else {os.getpid()}
-            names = {pid: name for pid, _, name in list_processes()}
+            identities = self.sample.get("identities")
+            names = ({pid: identity[1] for pid, identity in identities.items() if identity}
+                     if identities is not None else {pid: name for pid, _, name in list_processes()})
             for pid, percent in sorted(self.sample["processes"].items(), key=lambda item: -item[1]):
-                identity = process_identity(pid)
+                identity = identities.get(pid) if identities is not None else process_identity(pid)
                 self.processes.append({
                     "pid": pid, "name": names.get(pid, "?"), "percent_of_one_core": percent, "ldr": pid in ours,
                     "started": time.strftime("%d %b %H:%M", time.localtime(identity[0])) if identity else "?",
@@ -713,6 +715,27 @@ class RunCpu:
 
     @staticmethod
     def _snapshot():
+        if DARWIN:
+            result = processes.run(
+                ["ps", "-axo", "pid=,ppid=,lstart=,time=,comm="],
+                capture_output=True, text=True, check=True,
+                env={**os.environ, "LC_ALL": "C"})
+            found = {}
+            for line in result.stdout.splitlines():
+                try:
+                    fields = line.strip().split(None, 8)
+                    pid = int(fields[0])
+                    born = time.mktime(time.strptime(" ".join(fields[2:7]), "%a %b %d %H:%M:%S %Y"))
+                    cpu = fields[7]
+                    days, _, cpu = cpu.partition("-") if "-" in cpu else ("0", "", cpu)
+                    seconds = 0.0
+                    for part in cpu.split(":"):
+                        seconds = seconds * 60 + float(part)
+                    seconds += int(days) * 86400
+                    found[pid] = ((born, os.path.basename(fields[8]).lower()), seconds)
+                except (ValueError, IndexError, OverflowError):
+                    continue
+            return found
         return {pid: (process_identity(pid), _cpu_seconds(pid))
                 for pid, _, _ in list_processes()}
 
@@ -750,6 +773,7 @@ class RunCpu:
                  "gap": "Program CPU is captured at reap; other processes gone before the exit snapshot have unavailable CPU; "
                         "processes born and exited between snapshots may be unobserved"}
         return {"percent": round(percent, 1), "processes": used,
+                "identities": {pid: after[pid][0] for pid in used},
                 "cpus": os.cpu_count() or 1}, facts
 
 
