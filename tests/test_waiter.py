@@ -251,6 +251,10 @@ def test_machine_marked_dead_run_keeps_supervisor_loss_diagnostic(tmp_path, monk
 
 def test_machine_marking_dead_between_waiter_reads_keeps_loss_diagnostic(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
+    # This test forces the checker's state transition in alive(), below. A
+    # second uncontrolled checker would race the same temporary file on Windows.
+    monkeypatch.setattr(machine.Background, "_work", lambda self:
+                        setattr(self, "report", machine.Report(context="run")))
     directory = []
     def make(rundir):
         directory.append(rundir)
