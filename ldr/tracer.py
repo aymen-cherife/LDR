@@ -310,6 +310,7 @@ class Recorder:
         self._deep_codes: set[object] = set()
         self._global_lines = False
         self._timings: dict[int, CallTiming] = {}
+        self._timing_frames = {}
         self.inspection_matches = 0
         self.roots: list[Node] = []
         self.suspended: dict[int, Node | _Shadow] = {}
@@ -742,7 +743,9 @@ class Recorder:
     def _timing_parent(self, frame):
         caller = frame.f_back
         while caller is not None:
-            parent = self._timings.get(id(caller))
+            known = self._receivers.get(id(caller))
+            owned = self._timing_frames.get(id(caller)) is caller or (known is not None and known[0] is caller)
+            parent = self._timings.get(id(caller)) if owned else None
             if parent is not None and parent.active_since is not None:
                 return parent
             caller = caller.f_back
@@ -751,17 +754,23 @@ class Recorder:
     def _start_capture(self, code, frame, frame_id, identity, at, node=None):
         parent_fid = None
         stack = _stack.get()
-        if self.call_stream is not None and stack:
-            caller = frame.f_back
-            fid = id(caller)
-            if caller is not None and self._entry_fid(stack[0][0]) == fid:
-                parent_fid = fid
+        if self.call_stream is not None:
+            if getattr(self.call_stream, "_frame_owners", None) is None:
+                self.call_stream._frame_owners = self._receivers
+            if stack:
+                caller = frame.f_back
+                fid = id(caller)
+                known = self._receivers.get(fid)
+                if (caller is not None and known is not None and known[0] is caller
+                        and self._entry_fid(stack[0][0]) == fid):
+                    parent_fid = fid
         timing = CallTiming(at)
         parent = self._timings.get(parent_fid) if parent_fid is not None else None
         if parent is None or parent.active_since is None:
             parent = self._timing_parent(frame)
         timing.resume(at, parent)
         self._timings[id(frame)] = timing
+        self._timing_frames[id(frame)] = frame
         if self.call_stream is None:
             return
         with self._no_ceiling(code):
@@ -1182,7 +1191,7 @@ class Recorder:
         if queued:
             _cleanup_local.pending = [item for item in queued if item[0]() is not self or item[1] != fid]
         for mapping in (self._size_rows, self._receivers, self._immutable_inputs,
-                        self._timings, self._mutable_evidence, self._suspended_receivers, self._generator_refs, self._pending_generator_cleanup):
+                        self._timings, self._timing_frames, self._mutable_evidence, self._suspended_receivers, self._generator_refs, self._pending_generator_cleanup):
             mapping.pop(fid, None)
         entry = self.suspended.pop(fid, None)
         if isinstance(entry, _Shadow):
@@ -1322,6 +1331,7 @@ class Recorder:
                 timing.pause(perf_counter_ns())
             if code in self._deep_codes:
                 self.call_stream.record_deep(frame, None, "yield")
+            self._timing_frames.pop(id(frame), None)
             matched = self._matching_stack(frame, True)
             if matched is None:
                 return
@@ -1367,6 +1377,8 @@ class Recorder:
     def _resumed(self, code, frame):
         fid = id(frame)
         self._pending_generator_cleanup.pop(fid, None)
+        if fid in self._timings:
+            self._timing_frames[fid] = frame
         receiver = self._suspended_receivers.pop(fid, None)
         if receiver is not None:
             held, skipped = receiver
@@ -1528,12 +1540,13 @@ class Recorder:
                     self._set_node_timing(entry, timing.snapshot(stopped, complete=False))
         frames = set(self.suspended)
         for mapping in (self._size_rows, self._receivers, self._immutable_inputs,
-                        self._timings, self._mutable_evidence, self._suspended_receivers, self._generator_refs, self._pending_generator_cleanup):
+                        self._timings, self._timing_frames, self._mutable_evidence, self._suspended_receivers, self._generator_refs, self._pending_generator_cleanup):
             frames.update(mapping)
         for fid in frames:
             self._release_frame(fid)
         _suspended_roots.pop(self, None)
         self._addresses.clear()
         self._timings.clear()
+        self._timing_frames.clear()
         self._immutable_inputs.clear()
         self._receivers.clear()

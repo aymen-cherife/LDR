@@ -28,7 +28,7 @@ def test_suspended_at_stop_leaves_no_per_frame_maps(tmp_path):
         "  old(self)\n"
         "  from ldr import tracer\n"
         "  assert not any(owner() is self for owner,*_ in getattr(tracer._cleanup_local,'pending',()))\n"
-        "  names=('_size_rows','_receivers','_immutable_inputs','_timings','_mutable_evidence','_addresses','suspended','_suspended_receivers','_generator_refs','_pending_generator_cleanup')\n"
+        "  names=('_size_rows','_receivers','_immutable_inputs','_timings','_timing_frames','_mutable_evidence','_addresses','suspended','_suspended_receivers','_generator_refs','_pending_generator_cleanup')\n"
         f"  with open({str(output)!r},'w') as handle: json.dump({{name:len(getattr(self,name)) for name in names}},handle)\n"
         " stop.__code__=stop.__code__.replace(co_filename='<c1-frame-probe>')\n"
         " Recorder.stop=stop\n")
@@ -39,7 +39,7 @@ def test_suspended_at_stop_leaves_no_per_frame_maps(tmp_path):
     env["PYTHONPATH"] = os.pathsep.join((str(hooks), str(repo)))
     launch(tmp_path, "run", "app.py", "--timeout=0", env=env)
     assert json.loads(output.read_text()) == dict.fromkeys(
-        ("_size_rows", "_receivers", "_immutable_inputs", "_timings",
+        ("_size_rows", "_receivers", "_immutable_inputs", "_timings", "_timing_frames",
          "_mutable_evidence", "_addresses", "suspended", "_suspended_receivers", "_generator_refs", "_pending_generator_cleanup"), 0)
 
 
@@ -73,7 +73,7 @@ def test_invocation_maps_are_released_before_another_frame_can_use_them(tmp_path
         " def verify(fid):\n"
         "  for recorder in list(tracer._recorders):\n"
         "   if recorder._active:\n"
-        "    for name in ('_size_rows','_receivers','_immutable_inputs','_timings','_mutable_evidence','suspended','_suspended_receivers','_generator_refs','_pending_generator_cleanup'):\n"
+        "    for name in ('_size_rows','_receivers','_immutable_inputs','_timings','_timing_frames','_mutable_evidence','suspended','_suspended_receivers','_generator_refs','_pending_generator_cleanup'):\n"
         "     assert fid not in getattr(recorder,name),(name,getattr(recorder,name).get(fid),[(key,value[0].f_code.co_name) for key,value in recorder._receivers.items()])\n"
         "    assert fid not in tracer._suspended_roots.get(recorder,{})\n"
         "    assert not any(owner() is recorder and known==fid for owner,known,*_ in getattr(tracer._cleanup_local,'pending',()))\n"

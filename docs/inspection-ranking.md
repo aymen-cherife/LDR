@@ -158,3 +158,8 @@ The owning result file is written from the complete payload before any preview
 trimming. A trimmed mirror points to that file even when SQLite section copies
 are unavailable. Machine facts update the full file and bound the existing preview
 again; reported full-file character counts include that final merge.
+
+Streaming and timing parents require the recorder's live frame-identity proof.
+An unfinished entry keyed by a reused frame ID is not a parent; physical-caller
+lookup continues until a currently owned frame is found. The proof map is shared
+with the invocation owner, not a second strong-reference cache.

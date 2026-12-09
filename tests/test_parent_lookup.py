@@ -205,3 +205,27 @@ def test_stale_context_and_missing_or_inactive_parent_maps_keep_physical_fallbac
     assert recorder._timings[id(frame)].parent is timing
     assert recorder._receivers[id(frame)]==(frame,shared,True)
     assert stream.active[id(frame)][1]==7
+
+
+def test_reused_caller_id_cannot_supply_a_stream_or_timing_parent(tmp_path):
+    recorder = tracer.Recorder([str(tmp_path)], build_tree=False)
+    store = SimpleNamespace(reference_run=None, first_calls=8, capture_lines=False,
+                            capture_boundaries=False, remote=False)
+    stream = recorder.call_stream = CallStream(store, 'main')
+    caller = SimpleNamespace(f_back=None)
+    old_frame = object()
+    namespace = {}
+    exec(compile('def child(): pass\n', str(tmp_path / 'program.py'), 'exec'), namespace)
+    frame = SimpleNamespace(f_code=namespace['child'].__code__, f_locals={}, f_back=caller)
+    stale = CallTiming(0)
+    stale.resume(0, None)
+    recorder._timings[id(caller)] = stale
+    recorder._receivers[id(caller)] = (old_frame, None, False)
+    stream.active[id(caller)] = (99, None, 'dead-parent', 'dead-parent', {}, None, None, True, None)
+    token = tracer._stack.set(((tracer._Shadow(None, id(caller), 0), 'dead-parent'), ()))
+    try:
+        recorder._start_capture(frame.f_code, frame, 1, 'program.py:child', 100)
+    finally:
+        tracer._stack.reset(token)
+    assert recorder._timings[id(frame)].parent is None
+    assert stream.active[id(frame)][1] is None

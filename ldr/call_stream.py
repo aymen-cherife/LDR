@@ -116,6 +116,7 @@ class CallStream:
         self._batch_ready = threading.Condition(self.lock)
         self._inflight = 0
         self.active = {}
+        self._frame_owners = None
         self.retired = []
         self.next_ordinal = 0
         self.completed = 0
@@ -254,11 +255,18 @@ class CallStream:
                 self.deep[id(frame)] = Timeline()
             # Argument walks can run Python. Read active state at the original
             # point, under the same lock; never retain a stale parent entry.
+            owners = self._frame_owners
             parent = self.active.get(parent_fid) if parent_fid is not None else None
+            if parent is not None and owners is not None:
+                known = owners.get(parent_fid)
+                if known is None or id(known[0]) != parent_fid:
+                    parent = None
             if parent is None:
                 caller = frame.f_back
                 while caller is not None and parent is None:
-                    parent = self.active.get(id(caller))
+                    known = owners.get(id(caller)) if owners is not None else None
+                    if owners is None or (known is not None and known[0] is caller):
+                        parent = self.active.get(id(caller))
                     caller = caller.f_back
             evidence = None
             if detail:
