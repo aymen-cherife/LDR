@@ -283,3 +283,41 @@ def test_gc_cleanup_does_not_mutate_a_dictionary_the_signature_walk_is_reading(m
         recorder._active = False
         recorder._release_frame(fid)
         generator.close()
+
+
+def test_gc_cleanup_never_takes_stream_lock_under_the_stats_lock():
+    from types import SimpleNamespace
+    from ldr import fingerprint as fp, tracer
+    recorder = tracer.Recorder([])
+    recorder._active = True
+    tracer._recorders.add(recorder)
+    forbidden = []
+    class StreamLock:
+        def __enter__(self):
+            if fp._stats_lock._is_owned():
+                forbidden.append(True)
+                raise AssertionError('stats-to-stream lock inversion')
+        def __exit__(self, *args):
+            pass
+    recorder.call_stream = SimpleNamespace(lock=StreamLock(), active={}, deep={}, retired=[])
+    def values():
+        yield 1
+    generator = values()
+    next(generator)
+    fid = id(generator.gi_frame)
+    recorder._track_generator(generator.gi_frame)
+    reference = recorder._generator_refs[fid]
+    recorder._size_rows[fid] = [1, 2]
+    try:
+        with fp._stats_lock:
+            tracer._generator_collection('start', {})
+            reference.__callback__(reference)
+            tracer._generator_collection('stop', {})
+        assert forbidden == []
+        assert recorder.callback_failures()['total'] == 0
+        recorder._drain_generator_cleanup()
+        assert fid not in recorder._size_rows
+    finally:
+        recorder._active = False
+        recorder._release_frame(fid)
+        generator.close()

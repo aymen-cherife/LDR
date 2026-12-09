@@ -1102,6 +1102,8 @@ class Recorder:
         if (self._forked or _gc_epochs or getattr(_cleanup_local, "draining", False)
                 or not (queued or self._pending_generator_cleanup)):
             return
+        if _fingerprint_module._stats_lock._is_owned():
+            return  # normal capture takes stream -> stats, never stats -> stream
         # GC callbacks can re-enter Python even while monitoring callbacks are
         # suppressed. Preserve the dictionaries an in-progress reader observes.
         cursor = sys._getframe(1)

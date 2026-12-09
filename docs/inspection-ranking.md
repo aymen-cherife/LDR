@@ -163,3 +163,6 @@ Streaming and timing parents require the recorder's live frame-identity proof.
 An unfinished entry keyed by a reused frame ID is not a parent; physical-caller
 lookup continues until a currently owned frame is found. The proof map is shared
 with the invocation owner, not a second strong-reference cache.
+
+Ready GC cleanup is also deferred while the current thread owns the stats lock,
+so cleanup cannot invert the recording path's stream-to-stats lock order.
