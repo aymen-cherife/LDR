@@ -26,6 +26,8 @@ def test_suspended_at_stop_leaves_no_per_frame_maps(tmp_path):
         " old=Recorder.stop\n"
         " def stop(self):\n"
         "  old(self)\n"
+        "  from ldr import tracer\n"
+        "  assert not any(owner() is self for owner,*_ in getattr(tracer._cleanup_local,'pending',()))\n"
         "  names=('_size_rows','_receivers','_immutable_inputs','_timings','_mutable_evidence','_addresses','suspended','_suspended_receivers','_generator_refs','_pending_generator_cleanup')\n"
         f"  with open({str(output)!r},'w') as handle: json.dump({{name:len(getattr(self,name)) for name in names}},handle)\n"
         " stop.__code__=stop.__code__.replace(co_filename='<c1-frame-probe>')\n"
@@ -74,6 +76,7 @@ def test_invocation_maps_are_released_before_another_frame_can_use_them(tmp_path
         "    for name in ('_size_rows','_receivers','_immutable_inputs','_timings','_mutable_evidence','suspended','_suspended_receivers','_generator_refs','_pending_generator_cleanup'):\n"
         "     assert fid not in getattr(recorder,name),(name,getattr(recorder,name).get(fid),[(key,value[0].f_code.co_name) for key,value in recorder._receivers.items()])\n"
         "    assert fid not in tracer._suspended_roots.get(recorder,{})\n"
+        "    assert not any(owner() is recorder and known==fid for owner,known,*_ in getattr(tracer._cleanup_local,'pending',()))\n"
         "    if recorder.call_stream is not None:\n"
         "     assert fid not in recorder.call_stream.active\n"
         "     assert fid not in recorder.call_stream.deep\n"
@@ -239,3 +242,44 @@ def test_user_weakref_callback_cannot_retire_a_generator_before_its_finalizer(tm
     launch(tmp_path, "run", "app.py", "--timeout=0")
     with sqlite3.connect(tmp_path / ".ldr/traces.sqlite3") as connection:
         assert connection.execute("SELECT error FROM call_records WHERE function LIKE '%:values'").fetchall() == [("GeneratorExit",)]
+
+
+def test_gc_cleanup_does_not_mutate_a_dictionary_the_signature_walk_is_reading(monkeypatch):
+    from ldr import fingerprint as fp, tracer
+    recorder = tracer.Recorder([])
+    recorder._active = True
+    tracer._recorders.add(recorder)
+    def values():
+        yield 1
+    generator = values()
+    next(generator)
+    frame = generator.gi_frame
+    fid = id(frame)
+    recorder._track_generator(frame)
+    reference = recorder._generator_refs[fid]
+    recorder._size_rows.update({fid: [1, 2], fid + 1: [3, 4]})
+    monkeypatch.setattr(fp, "_native_reader", None)
+    expected = fp.fingerprint_details(recorder._size_rows)
+    original = fp._integer
+    triggered = False
+    def integer(value):
+        nonlocal triggered
+        if value == fid and not triggered:
+            triggered = True
+            tracer._generator_collection("start", {})
+            reference.__callback__(reference)
+            tracer._generator_collection("stop", {})
+        return original(value)
+    monkeypatch.setattr(fp, "_integer", integer)
+    try:
+        actual = fp.fingerprint_details(recorder._size_rows)
+        assert triggered
+        assert actual == expected
+        assert actual.visited == expected.visited
+        assert fid in recorder._size_rows
+        recorder._drain_generator_cleanup()
+        assert fid not in recorder._size_rows
+    finally:
+        recorder._active = False
+        recorder._release_frame(fid)
+        generator.close()

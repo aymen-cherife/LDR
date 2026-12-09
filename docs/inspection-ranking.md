@@ -148,3 +148,8 @@ Deferred cleanup belongs to the thread and caller opcode that triggered destruct
 A nested user weakref callback or another thread cannot retire it. Cleanup waits for
 that caller to advance, its C operation to return, or its own GC epoch to finish;
 a nested collection cannot retire a generator whose weak callback preceded it.
+
+Weak callbacks enqueue only weak ownership tokens in thread-local storage. GC
+cleanup cannot mutate recorder dictionaries while a signature walk is reading them.
+Completed GC epochs are drained at the next safe boundary, with ownership rechecked;
+this changes cleanup scheduling, not the signature encoder or its bytes.

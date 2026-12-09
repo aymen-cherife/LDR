@@ -20,6 +20,7 @@ from time import perf_counter_ns
 
 from contextlib import nullcontext
 
+from . import fingerprint as _fingerprint_module
 from .fingerprint import REDACTED, STATS, fingerprint, fingerprint_details, lifted as fingerprint_lifted
 from .node import Node, capture, capture_error, capture_state, is_secret_name, redact_source_line
 from .redact import redact, same_text_policy, text_policy
@@ -207,15 +208,23 @@ def _frame_generator(frame):
 _recorders = WeakSet()
 _forked_process = False
 _gc_epochs = []
+_gc_completed = WeakSet()
+_cleanup_local = local()
+
+
+class _CollectionEpoch:
+    __slots__ = ("__weakref__",)
 
 
 def _generator_collection(phase, info):
     # Cyclic GC clears weakrefs before running generator finalizers. Do not
     # retire their invocation until their real monitoring events have run.
     if phase == "start":
-        _gc_epochs.append(object())
+        _gc_epochs.append(_CollectionEpoch())
     elif phase == "stop":
         epoch = _gc_epochs.pop() if _gc_epochs else None
+        if epoch is not None:
+            _gc_completed.add(epoch)
         if not _gc_epochs:
             for recorder in list(_recorders):
                 if recorder._active and not recorder._forked:
@@ -879,7 +888,7 @@ class Recorder:
 
     def _on_start(self, code, offset):
         try:
-            if self._pending_generator_cleanup:
+            if self._pending_generator_cleanup or getattr(_cleanup_local, "pending", ()):
                 self._drain_generator_cleanup(sys._getframe(1).f_back, advanced=True)
             if self.call_stream is not None and not self.call_stream.keeping_details:
                 self._halt()
@@ -1068,29 +1077,55 @@ class Recorder:
         owner = ref(self)
         def gone(reference):
             recorder = owner()
-            if recorder is not None and recorder._generator_refs.get(fid) is reference:
+            if recorder is not None and not recorder._forked and recorder._generator_refs.get(fid) is reference:
                 origin = sys._getframe(1)
-                recorder._pending_generator_cleanup[fid] = (
-                    reference, get_ident(), id(origin), origin.f_lasti,
-                    _gc_epochs[-1] if _gc_epochs else None)
+                pending = getattr(_cleanup_local, "pending", None)
+                if pending is None:
+                    pending = _cleanup_local.pending = []
+                # Never mutate recorder dictionaries from a weakref callback:
+                # a signature walk may be iterating those very dictionaries.
+                pending.append((owner, fid, reference, get_ident(), id(origin), origin.f_lasti,
+                                _gc_epochs[-1] if _gc_epochs else None))
         self._generator_refs[fid] = ref(generator, gone)
 
     def _drain_generator_cleanup(self, frame=None, *, advanced=False, collected=None):
-        if self._forked or _gc_epochs or not self._pending_generator_cleanup:
+        queued = getattr(_cleanup_local, "pending", ())
+        if (self._forked or _gc_epochs or getattr(_cleanup_local, "draining", False)
+                or not (queued or self._pending_generator_cleanup)):
             return
-        thread = get_ident()
-        for fid, pending in tuple(self._pending_generator_cleanup.items()):
-            reference, owner, origin, instruction, epoch = pending
-            if owner != thread:
-                continue
-            if collected is not None:
-                if epoch is not collected:
+        # GC callbacks can re-enter Python even while monitoring callbacks are
+        # suppressed. Preserve the dictionaries an in-progress reader observes.
+        cursor = sys._getframe(1)
+        while cursor is not None:
+            if cursor.f_code is _fingerprint_module._compute_details.__code__:
+                return
+            cursor = cursor.f_back
+        _cleanup_local.draining = True
+        try:
+            _cleanup_local.pending = []
+            for owner, fid, reference, thread, origin, instruction, epoch in queued:
+                recorder = owner()
+                if recorder is self:
+                    if self._generator_refs.get(fid) is reference:
+                        self._pending_generator_cleanup[fid] = (reference, thread, origin, instruction, epoch)
+                elif recorder is not None and not recorder._forked:
+                    _cleanup_local.pending.append((owner, fid, reference, thread, origin, instruction, epoch))
+            thread = get_ident()
+            for fid, pending in tuple(self._pending_generator_cleanup.items()):
+                reference, owner, origin, instruction, epoch = pending
+                if owner != thread:
                     continue
-            elif frame is None or id(frame) != origin:
-                continue
-            elif advanced and frame.f_lasti == instruction:
-                continue  # still inside a user weakref callback at the same opcode
-            self._retire_generator(fid, reference)
+                if epoch is not None and epoch in _gc_completed:
+                    pass  # finalizers of this exact collection have completed
+                elif collected is not None:
+                    continue
+                elif frame is None or id(frame) != origin:
+                    continue
+                elif advanced and frame.f_lasti == instruction:
+                    continue  # still inside a user weakref callback at the same opcode
+                self._retire_generator(fid, reference)
+        finally:
+            _cleanup_local.draining = False
 
     def _retire_generator(self, fid, reference=None):
         if self._forked:
@@ -1143,6 +1178,9 @@ class Recorder:
 
     def _release_frame(self, fid):
         """Release this invocation's recorder-owned data after evidence is transferred."""
+        queued = getattr(_cleanup_local, "pending", ())
+        if queued:
+            _cleanup_local.pending = [item for item in queued if item[0]() is not self or item[1] != fid]
         for mapping in (self._size_rows, self._receivers, self._immutable_inputs,
                         self._timings, self._mutable_evidence, self._suspended_receivers, self._generator_refs, self._pending_generator_cleanup):
             mapping.pop(fid, None)
