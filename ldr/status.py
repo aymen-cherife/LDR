@@ -18,7 +18,8 @@ from .supervisor import RUNS, read_state
 def _find(ldr_dir: str, wanted: str | None) -> str | None:
     directory = os.path.join(ldr_dir, RUNS)
     try:
-        names = os.listdir(directory)
+        names = [name for name in os.listdir(directory)
+                 if os.path.isfile(os.path.join(directory, name, "state.json"))]
     except OSError:
         return None
     ordered = sorted(names, key=lambda name: os.path.getmtime(os.path.join(directory, name)), reverse=True)

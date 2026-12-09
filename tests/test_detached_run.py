@@ -146,3 +146,17 @@ def test_progress_is_never_silent_when_the_output_is_not_a_terminal(tmp_path):
 def test_status_without_runs_says_so(tmp_path):
     result = ldr(tmp_path, "status")
     assert result.returncode == 2 and "No runs recorded here." in result.stderr
+
+
+def test_status_does_not_select_an_owning_result_directory_without_supervisor_state(tmp_path):
+    from ldr import status
+    supervisor = tmp_path / "runs" / "supervisor"
+    result = tmp_path / "runs" / "owned-result"
+    supervisor.mkdir(parents=True)
+    result.mkdir()
+    (supervisor / "state.json").write_text(json.dumps({"state": "finished", "store_run_id": "owned-result"}))
+    (result / "last.json").write_text("{}")
+    os.utime(supervisor, (1, 1))
+    os.utime(result, (2, 2))
+    assert status._find(str(tmp_path), None) == str(supervisor)
+    assert status._find(str(tmp_path), "owned-result") == str(supervisor)

@@ -140,3 +140,6 @@ Weak generator callbacks schedule cleanup after finalization: observed throw/unw
 events keep their invocation state until recording completes. A C-return observer or
 GC-stop drains invocations that produced no terminal event; cleanup errors use the
 existing callback-failure disclosure. Frame-ID ownership is rechecked under the locks.
+
+Status resolves supervisor state directories, including lookup by stored run ID;
+result-only owning directories do not replace the latest supervisor state.
