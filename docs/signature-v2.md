@@ -1,4 +1,7 @@
-# Signature format v2
+# Signature formats v2 and v3 (current)
+
+Current recordings use v3. The shared encoding below began in v2; the
+“Format v3 (C2)” section defines the current changes and their safety reasons.
 
 Each value is encoded into a BLAKE2b digest with a 16-byte output, no key, salt or personalization. The digest is represented as lowercase hexadecimal. `+` denotes an incomplete structural read and `~` denotes a sketch. Existing status words keep their meaning.
 
@@ -15,7 +18,7 @@ All fixed-width numbers are little-endian. Lengths and counts are unsigned 64-bi
 
 Text payloads and object fields use the existing redaction policy. A secret stops the walk with `redacted`. Redaction decisions on values are evaluated by the existing policy. Value fingerprint caches invalidate when the policy changes. The walk charges every value it reads and each unset slot; its counts match v1 where it reads the same fields. Existing sketch triggering and sketch computation are retained.
 
-Runs store `signature_version: 2` in their invocation. Missing versions mean v1. A previous recording with a different signature version is not used for comparison, and the run reports the mismatch.
+Version-2 runs stored `signature_version: 2` in their invocation; current runs store v3 as specified below. Missing versions mean v1. A previous recording with a different signature version is not used for comparison, and the run reports the mismatch.
 
 Immutable fingerprint reuse is scoped to the effective node budget and redaction policy. Lifting the comparison ceiling applies to the current execution context. Concurrent threads retain their own ceiling. These policies do not alter the v2 encoding.
 
