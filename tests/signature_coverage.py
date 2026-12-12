@@ -190,7 +190,8 @@ def oracle(value, root, children, partial=False):
         status = 'encoded'
         nested = []
         namespace = types.ModuleType.__dict__['__dict__'].__get__(value) if kind is types.ModuleType else None
-        module = namespace.get('__name__') if namespace is not None else identity(kind).rsplit('.',1)[0]
+        module = next((item for key,item in namespace.items() if type(key) is str and key=='__name__'), None) if namespace is not None else identity(kind).rsplit('.',1)[0]
+        if any(base is str for base in type.__dict__['__mro__'].__get__(type(module))): module=str.__str__(module)
         internal = type(module) is str and (module == 'ldr' or module.startswith('ldr.'))
         if internal:
             name = module if namespace is not None else type.__dict__['__qualname__'].__get__(kind)
@@ -212,7 +213,12 @@ def oracle(value, root, children, partial=False):
             if fp._looks_secret(bytes(value).decode('latin1')): status='redacted'; data=b''
             else: data = text(b'b' if kind is bytes else b'B',bytes(value))
         elif kind is decimal.Decimal: data=text(b'D',str(value).encode())
-        elif any(owner is type for owner in type.__dict__['__mro__'].__get__(kind)): data=text(b'C',identity(value).encode())
+        elif any(owner is type for owner in type.__dict__['__mro__'].__get__(kind)):
+            uncertain=any(type(key) is not str for key in type.__dict__['__dict__'].__get__(value))
+            if uncertain and not partial:
+                data=b'';status='left-out:unsupported'
+            else:
+                data=text(b'C',identity(value).encode('utf8','surrogatepass'))+(b'q' if uncertain else b'')
         elif kind is types.FunctionType or kind is types.BuiltinFunctionType:
             module=value.__module__
             if module is None or any(owner is str for owner in type.__dict__['__mro__'].__get__(type(module))):
@@ -247,12 +253,14 @@ def oracle(value, root, children, partial=False):
         elif kind is functools.partial:
             data=b'P'
             nested=[('node',value.func,(path,'field','func'),target),('node',value.args,(path,'field','args'),target),('bytes',len(value.keywords).to_bytes(8,'little'),(path,'field','keywords'),target)]
-            if any(type(name) is not str for name in value.keywords):
+            pairs=list(dict.items(value.keywords))
+            if any(not any(base is str for base in type.__dict__['__mro__'].__get__(type(name))) for name,_ in pairs):
                 nested[-1]=('bytes',b'k',(path,'field','keywords'),target)
                 nested.append(('node',value.keywords,(path,'field','keyword-items'),target))
             else:
-                for name in sorted(value.keywords):
-                    nested.extend([('bytes',text(b'n',name.encode()),(path,'key',name),target),('node',value.keywords[name],(path,'field',name),target)])
+                pairs=sorted([(str.__str__(name),item) for name,item in pairs],key=lambda pair:pair[0])
+                for name,item in pairs:
+                    nested.extend([('bytes',text(b'n',name.encode('utf8','surrogatepass')),(path,'key',name),target),('node',item,(path,'field',name),target)])
         else:
             marker=id(value)
             if marker in active:
@@ -290,7 +298,7 @@ def oracle(value, root, children, partial=False):
                             if item is not UNSET: nested.append(('bytes',b'v',(path,'presence',index),target))
                             nested.append(('node',item,(path,position_kind,name if name is not None else index),target))
                         if state.incomplete:
-                            nested.append(('bytes',b'q',(path,'left-out','virtual-dictionary'),target))
+                            nested.append(('bytes',b'q',(path,'left-out','unreadable-layout'),target))
         target.position(path,data,status)
         tasks.extend(reversed(nested))
     return count

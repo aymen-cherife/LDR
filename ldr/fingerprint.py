@@ -30,7 +30,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from .redact import contains_secret, is_secret_name as _policy_secret_name, same_text_policy, text_policy
-from .structure import read, type_identity, type_label, _TYPE_MRO, module_name, _TYPE_QUALNAME
+from .structure import read, type_identity, type_label, _TYPE_MRO, module_name, _TYPE_QUALNAME, identity_details
 
 UNSUPPORTED = "unsupported"  # a type we do not read structurally (yet)
 UNKNOWN = "unknown"  # budget exhausted: we cannot say equal or different
@@ -57,8 +57,14 @@ def is_secret_name(value):
 def _internal_leaf(value):
     kind = type(value)
     if kind is types.ModuleType:
-        name = types.ModuleType.__dict__["__dict__"].__get__(value).get("__name__")
-        return (b"V", name) if type(name) is str and (name == "ldr" or name.startswith("ldr.")) else None
+        namespace = types.ModuleType.__dict__["__dict__"].__get__(value)
+        name = next((item for key,item in dict.items(namespace)
+                     if type(key) is str and key == "__name__"), None)
+        if any(owner is str for owner in _TYPE_MRO(type(name))):
+            name = str.__str__(name)
+            if name == "ldr" or name.startswith("ldr."):
+                return b"V", name
+        return None
     module = module_name(kind)
     if type(module) is str and (module == "ldr" or module.startswith("ldr.")):
         name = _TYPE_QUALNAME(kind)
@@ -463,7 +469,14 @@ class _Walk:
     def _known_leaf(self, kind: type, value: Any, out: hashlib.blake2b) -> bool:
         """Exact standard types whose state we can read without user code."""
         if any(owner is type for owner in _TYPE_MRO(kind)):
-            self._text(b"C", type_identity(value).encode(), out)
+            identity, uncertain = identity_details(value)
+            if uncertain:
+                if not self.partial_ok:
+                    raise _Stop(UNSUPPORTED)
+                self.partial = True
+            self._text(b"C", identity.encode("utf-8", "surrogatepass"), out)
+            if uncertain:
+                out.update(b"q")
         elif kind is types.FunctionType or kind is types.BuiltinFunctionType:
             module = value.__module__
             if module is not None and not any(owner is str for owner in _TYPE_MRO(type(module))):
@@ -516,16 +529,20 @@ class _Walk:
             yield value.func, out
             yield value.args, out
             keywords = value.keywords
-            if any(type(key) is not str for key in keywords):
-                out.update(b"k")
-                yield keywords, out
-                return
-            out.update(_u64(len(keywords)))
-            for key in sorted(keywords):
+            items = list(dict.items(keywords))
+            names = []
+            for key,item in items:
+                if not any(owner is str for owner in _TYPE_MRO(type(key))):
+                    out.update(b"k")
+                    yield keywords, out
+                    return
+                names.append((str.__str__(key), item))
+            out.update(_u64(len(names)))
+            for key,item in sorted(names, key=lambda row: row[0]):
                 if is_secret_name(key):
                     raise _Stop(REDACTED)
                 self._text(b"n", key.encode("utf-8", "surrogatepass"), out)
-                yield value.keywords[key], out
+                yield item, out
 
     def _object(self, value: Any, out: hashlib.blake2b):
         unset = object()
@@ -575,10 +592,13 @@ class _Walk:
         The bytes are the same as the per-item walk would write. Returns False,
         having written nothing, when the items are not all one of those types.
         """
-        kinds = set(map(type, value))
-        if len(kinds) != 1:
+        if not value:
             return False
-        item_kind = next(iter(kinds))
+        item_kind = type(value[0])
+        if not any(item_kind is known for known in (int, float, bool, str)):
+            return False
+        if any(type(item) is not item_kind for item in value):
+            return False
         if item_kind is int:
             body = b"".join(_integer(item) for item in value)
         elif item_kind is float:
@@ -686,7 +706,7 @@ def _sketch(value: Any) -> str:
         if reading is not None:
             parts.append(f"fields={len(reading.fields)}")
             if reading.incomplete:
-                parts.append("virtual __dict__ unreadable")
+                parts.append("layout or virtual __dict__ unreadable")
             for name, item in reading.fields[:64]:
                 if name is not None and is_secret_name(name):
                     raise _Stop(REDACTED)

@@ -104,6 +104,9 @@ def test_class_namespace_keys_cannot_run_comparison_hooks(native,collision):
     assert encode(value,native)['digest']!=before['digest']
     assert calls==[]
     assert before['partial']
+    class_result=encode(kind,native)
+    assert class_result['partial']
+    assert calls==[]
     from signature_coverage import check
     assert check(value)['missing']==0
     assert calls==[]
@@ -136,3 +139,72 @@ def test_internal_module_string_subclass_retains_its_payload(native):
     after=encode(value,native)
     assert before['visited']==after['visited']==1
     assert before['digest']==after['digest']
+
+
+@pytest.mark.parametrize('native',[False,True])
+@pytest.mark.parametrize('container',[list,tuple])
+@pytest.mark.parametrize('raises',[False,True])
+def test_bulk_detection_never_hashes_program_types(native,container,raises):
+    calls=[]
+    class Meta(type):
+        def __hash__(cls):
+            calls.append('hash')
+            if raises:raise RuntimeError('program metaclass hash')
+            return type.__hash__(cls)
+    class Value(metaclass=Meta):pass
+    value=container(Value() for _ in range(40))
+    result=encode(value,native)
+    assert calls==[]
+    assert result['visited']==41 and result['status']=='complete'
+
+
+@pytest.mark.parametrize('native',[False,True])
+@pytest.mark.parametrize('subclass_name',[False,True])
+def test_internal_module_lookup_does_not_compare_program_namespace_keys(native,subclass_name):
+    import types
+    calls=[]
+    class Key(str):
+        def __hash__(self):return hash('__name__')
+        def __eq__(self,other):calls.append('comparison');return str.__eq__(self,other)
+    class Name(str):
+        def encode(self,*a,**kw):raise AssertionError('name encode ran')
+        def __str__(self):raise AssertionError('name str ran')
+    value=types.ModuleType('ldr.audit')
+    namespace=types.ModuleType.__dict__['__dict__'].__get__(value)
+    name=namespace.pop('__name__')
+    namespace[Key('other metadata')]=17
+    namespace['__name__']=Name(name) if subclass_name else name
+    calls.clear()
+    result=encode(value,native)
+    assert calls==[]
+    assert result['visited']==1 and not result['partial']
+
+
+@pytest.mark.parametrize('native',[False,True])
+def test_class_identity_preserves_surrogates(native):
+    kind=type('Value',(),{})
+    kind.__module__='module\ud800'
+    kind.__qualname__='Value\udfff'
+    result=encode(kind,native)
+    payload='module\ud800.Value\udfff'.encode('utf8','surrogatepass')
+    expected=hashlib.blake2b(b'C'+len(payload).to_bytes(8,'little')+payload,digest_size=16).hexdigest()
+    assert result['digest']==expected and result['visited']==1
+
+
+@pytest.mark.parametrize('native',[False,True])
+def test_partial_string_subclass_keyword_names_keep_their_payload(native):
+    calls=[]
+    class Name(str):
+        def __hash__(self):calls.append('hash');return str.__hash__(self)
+        def __lt__(self,other):calls.append('comparison');return str.__lt__(self,other)
+        def encode(self,*a,**k):calls.append('encode');return str.encode(self,*a,**k)
+    def value(name):
+        part=functools.partial(pow,2)
+        part.keywords[Name(name)]=3
+        return part
+    first=value('exp');second=value('other')
+    calls.clear()
+    before=encode(first,native);after=encode(second,native)
+    assert calls==[]
+    assert before['digest']!=after['digest']
+    assert before['visited']==after['visited']==5

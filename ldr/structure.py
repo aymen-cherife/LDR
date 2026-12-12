@@ -59,8 +59,9 @@ def _namespace(cls):
     return _UnsafeNamespace((name,value) for name,value in namespace.items() if type(name) is str)
 
 
-def module_name(cls):
-    namespace = _namespace(cls)
+def module_name(cls, namespace=None):
+    if namespace is None:
+        namespace = _namespace(cls)
     value = namespace.get("__module__")
     if type(value) is str:
         return value
@@ -75,8 +76,14 @@ def type_label(cls: type) -> str:
     return _safe(_TYPE_NAME, cls, default="object")
 
 
+def identity_details(cls: type):
+    namespace = _namespace(cls)
+    identity = f"{module_name(cls, namespace)}.{_safe(_TYPE_QUALNAME, cls, default=type_label(cls))}"
+    return identity, type(namespace) is _UnsafeNamespace
+
+
 def type_identity(cls: type) -> str:
-    return f"{module_name(cls)}.{_safe(_TYPE_QUALNAME, cls, default=type_label(cls))}"
+    return identity_details(cls)[0]
 
 
 class _Owner(NamedTuple):

@@ -48,8 +48,10 @@ any metaclass, bypassing the metaclass's attribute hooks.
 A function's non-string, non-None `__module__` is encoded with `y`, its
 structural module child and an `n` length-prefixed qualname. Ordinary
 string/None module identities retain `Y`. A partial whose keywords have
-non-exact-string keys writes `k` and the whole keyword dictionary instead
+non-string keys writes `k` and the whole keyword dictionary instead
 of sorting those keys; insertion order and each key/value are retained.
+String-subclass keyword names retain their builtin string payload and sorted
+name/value encoding; reading their values does not rehash the original keys.
 These cases previously could execute user formatting or comparison code.
 
 Type dispatch compares identities, never metaclass equality. Secret-name
@@ -80,9 +82,15 @@ the existing detail/preview reader's virtual-descriptor policy.
 
 Class namespaces can also contain keys whose hashing/comparison is program
 code. Signature metadata lookups use exact-string keys without comparing
-those other keys; such a namespace makes the object layout partial (`q`),
+those other keys; such a namespace makes the object layout or named-class identity partial (`q`),
 while its readable physical fields are retained. Native refuses the unsafe
 metadata-lookup path and delegates that node to the safe Python reader.
 String-subclass names are read from their builtin payload, never through
 custom formatting or encode methods. PyO3 classes identify their actual
 module as `ldr._native`, so their instances obey the same `L` leaf rule.
+
+Bulk homogeneous-container detection compares type identities without hashing
+class objects. Own-module names are found by scanning exact-string dictionary
+keys, without looking up against arbitrary colliding keys. Named-class identities
+use the same UTF-8 surrogate-preserving encoding as other text. Strict reads of
+uncertain class metadata return unsupported rather than a complete identity.
