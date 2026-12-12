@@ -524,17 +524,20 @@ def clean_dead(ldr_dir: str, scan: dict, report: Report, *, rows: bool) -> None:
                     stale.append(run_id)
             for run_id in stale:
                 with connection:
-                    for table in ("call_records", "call_lookup"):
-                        connection.execute(f"INSERT INTO {table} SELECT * FROM {table}_stage WHERE run_id=?", (run_id,))
-                        connection.execute(f"DELETE FROM {table}_stage WHERE run_id=?", (run_id,))
+                    # Staging insertion order is committed completion order;
+                    # ordinals describe entry order, not which call ended last.
                     last = connection.execute(
-                        "SELECT frame_id FROM call_records WHERE run_id=? ORDER BY ordinal DESC,worker DESC LIMIT 1",
+                        "SELECT frame_id FROM call_records_stage WHERE run_id=? ORDER BY rowid DESC LIMIT 1",
                         (run_id,)).fetchone()
                     row = connection.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
                     status = json.loads(row[0]) if row and row[0] else {}
-                    status.update(died=True,last_address=last[0] if last else None)
+                    address = last[0] if last else status.get("last_address") or status.get("died_at")
+                    for table in ("call_records", "call_lookup"):
+                        connection.execute(f"INSERT INTO {table} SELECT * FROM {table}_stage WHERE run_id=?", (run_id,))
+                        connection.execute(f"DELETE FROM {table}_stage WHERE run_id=?", (run_id,))
+                    status.update(died=True,last_address=address)
                     connection.execute("UPDATE runs SET status=? WHERE id=?", (json.dumps(status),run_id))
-                report.fixes.append(f"kept committed evidence of dead run {run_id} (last address: {last[0] if last else 'unknown'})")
+                report.fixes.append(f"kept committed evidence of dead run {run_id} (last address: {address or 'unknown'})")
     except sqlite3.Error as error:
         report.problems.append(Problem("dead_run", f"could not mark preserved dead-run evidence: {type(error).__name__}: {error}"))
 

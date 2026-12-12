@@ -74,3 +74,17 @@ sys.stdin.buffer.read()
     assert result['same']==result['not_compared']==1
     assert result['new']==result['different']==0
     assert 'previous run died at' in result['not_compared_reasons'][0]['reason']
+
+
+def test_dead_last_address_is_completion_order_not_entry_ordinal(tmp_path):
+    store=TraceStore.start(tmp_path/'.ldr',{'runner':'run','target':'app.py'},100,1)
+    # The outer call entered first and completed last.
+    def row(ordinal,name):
+        return (ordinal,f'app.py:{name}#{ordinal}',None,'app.py:'+name,None,[],None,b'signature',None)
+    store.append_stream('main',[],[row(2,'inner'),row(1,'outer')])
+    directory=tmp_path/'.ldr/runs/dead';directory.mkdir(parents=True)
+    (directory/'state.json').write_text(json.dumps({'state':'running','pid':0,'store_run_id':store.run_id}))
+    machine.check(str(tmp_path/'.ldr'),keep=2,sample=False,python_start=False)
+    with store._connect() as connection:
+        status=json.loads(connection.execute('SELECT status FROM runs WHERE id=?',(store.run_id,)).fetchone()[0])
+    assert status['last_address']=='app.py:outer#1'

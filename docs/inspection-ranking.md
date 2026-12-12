@@ -238,3 +238,9 @@ channel to EOF. A momentarily empty socket poll is not proof that the final
 status has arrived, particularly on Windows. The supervisor explicitly
 closes that channel after sending its last status. This adds no deadline or
 fixed delay and preserves the program exit code when its state file failed.
+
+A dead run's last address is taken from committed staging receipt order
+before promotion. Entry ordinals do not establish completion order: an
+outer call can enter first and complete last. If staging is already gone,
+only an explicitly recorded last address is reused; otherwise it is unknown,
+rather than guessed from the highest ordinal. Committed rows remain intact.
