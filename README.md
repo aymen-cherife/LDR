@@ -320,3 +320,8 @@ already committed in worker summaries remains in its died result. An
 unreadable coverage summary is disclosed as unavailable coverage, never
 silently treated as complete. Overlapping runs and interrupted result
 publication do not change which stored run is n-1.
+
+`status.fingerprint.tmp_normalized` is a run-dependent work counter of
+normalization occurrences during signature work, not distinct paths or
+changed evidence. It varies between runs of the same program; the result
+labels it explicitly without hiding the measured value.

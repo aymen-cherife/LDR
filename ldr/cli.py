@@ -576,6 +576,9 @@ def _fingerprint_status(summaries: list[dict]) -> dict[str, Any]:
     ranked = sorted(cost.items(), key=lambda item: (-item[1], item[0]))[:10]
     return {
         "tmp_normalized": normalized,
+        "tmp_normalized_note": (
+            "run-dependent work counter: occurrences normalized during signature work; "
+            "varies between runs of the same program, not a count of distinct paths or evidence changes"),
         "receivers_shared": shared,
         "cost": [{"function": function, "nodes": nodes} for function, nodes in ranked],
     }
@@ -1631,7 +1634,8 @@ def main(argv=None) -> int:
             if fingerprint_status["tmp_normalized"]:
                 redaction_note += (
                     f"FINGERPRINTS: {fingerprint_status['tmp_normalized']} path(s) under the temp "
-                    "directory were fingerprinted as <tmp>/… (differences inside them are not compared).\n"
+                    "directory were fingerprinted as <tmp>/… (differences inside them are not compared). "
+                    "This is a run-dependent work counter; it varies between runs of the same program.\n"
                 )
         if stream_status["write_failed"] or stream_status["summaries"] != stream_status["expected_workers"]:
             scope_warnings.append("Some call stream records could not be written.")

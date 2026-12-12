@@ -215,3 +215,8 @@ a coverage read error is disclosed in `status.coverage_error` and makes
 the affected reference unavailable for verdicts. Multiple simultaneous
 coverage reasons are retained on the affected call rather than erasing
 one behind another.
+
+`status.fingerprint.tmp_normalized_note` labels tmp_normalized as a
+run-dependent work counter: it counts normalization occurrences in signature
+work, not distinct paths or evidence changes, and varies between runs of the
+same program. The numeric counter and the normalization policy are unchanged.
