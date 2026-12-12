@@ -314,3 +314,9 @@ over an authenticated memory-only channel. If a program-output log cannot
 be written, its unwritten bytes are forwarded to that command after the
 persisted prefix, with the failed path and OS error disclosed. A failed
 final state-file write does not replace the program's exit code.
+
+If a child dies before its final status request, callback-loss metadata
+already committed in worker summaries remains in its died result. An
+unreadable coverage summary is disclosed as unavailable coverage, never
+silently treated as complete. Overlapping runs and interrupted result
+publication do not change which stored run is n-1.

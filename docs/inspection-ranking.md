@@ -205,3 +205,13 @@ log bytes are forwarded after their persisted prefix; final run state can
 travel in memory when its file cannot be saved. Stopping the waiter does
 not stop the recording. No new command, setting, result field or deadline
 is introduced by this channel.
+
+The end-to-end provenance test overlaps two recordings, injects callback
+loss and an interrupted publication/death in one, then records the next
+run. Run-owned result IDs, the latest pointer, per-run CPU identity, n-1,
+and loss/death not-compared counts are asserted together. Died-result
+publication retains callback failures from committed worker summaries;
+a coverage read error is disclosed in `status.coverage_error` and makes
+the affected reference unavailable for verdicts. Multiple simultaneous
+coverage reasons are retained on the affected call rather than erasing
+one behind another.

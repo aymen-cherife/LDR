@@ -234,6 +234,7 @@ class Sink:
         batch = run.store.batch_size
         where = run.last_address or "(no call was received)"
         status = {
+            **(run.status or {}),
             "ok": False,
             "exit_code": exit_code,
             "died": True,
@@ -241,6 +242,17 @@ class Sink:
             "missing_at_most": batch,
             "run_id": run.store.run_id,
         }
+        # A committed worker summary can outlive a child interrupted before
+        # its final status request. Do not erase that capture-loss evidence.
+        try:
+            summaries = run.store.read_stream(run.store.run_id)
+            entries = [entry for summary in summaries
+                       for entry in summary.get("callback_failures", {}).get("entries", ())]
+            if entries or "callback_failures" not in status:
+                status["callback_failures"] = {"total": sum(entry["count"] for entry in entries),
+                                               "entries": entries}
+        except (OSError, sqlite3.Error) as error:
+            status["coverage_error"] = capture_error(error)
         message = (
             f"LDR: the run died (exit {exit_code}) at {where}. Everything received up to "
             f"then is stored in run {run.store.run_id}; at most one batch ({batch} calls) "

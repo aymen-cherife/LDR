@@ -134,14 +134,15 @@ class Previous:
         return self.roots is None or (root if root is not None else root_of(frame_id)) in self.roots
 
     def gap_reason(self, frame_id, root=None):
+        reasons = []
         for gap in self.coverage:
             scope = gap.get("root")
             if scope is not None and (root if root is not None else root_of(frame_id)) != scope:
                 continue
             if gap.get("missing_only") and frame_id in self.table:
                 continue
-            return gap["reason"]
-        return None
+            reasons.append(gap["reason"])
+        return "; ".join(reasons) if reasons else None
 
     def signature(self, frame_id: str):
         entry = self.table.get(frame_id)
@@ -179,8 +180,13 @@ def load(connection, run_id: str, roots=None) -> Previous:
         affected = scope or "entire recording"
         coverage.append({"root": scope, "reason":
             f"previous run lost capture at {location} (affected scope: {affected}; call-address continuity unavailable)"})
+    if status.get("coverage_error"):
+        coverage.append({"root":None,"reason":
+                         "previous run capture coverage unavailable: "+status["coverage_error"]})
     if status.get("died") or status.get("incomplete"):
-        stopped = status.get("last_address") or "unknown address"
+        failure = status.get("incomplete")
+        stopped = (status.get("last_address") or status.get("died_at")
+                   or (failure.get("last_address") if type(failure) is dict else None) or "unknown address")
         reason = "died" if status.get("died") else "lost capture"
         coverage.append({"root": None, "missing_only": True,
                          "reason": f"previous run {reason} at {stopped}"})
