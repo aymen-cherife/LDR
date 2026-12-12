@@ -9,7 +9,7 @@ import threading
 
 def install(directory):
     from ldr import fingerprint as fp
-    if getattr(fp,'SIGNATURE_VERSION',1)!=2 or getattr(fp,'_native_reader',None) is None:
+    if getattr(fp,'SIGNATURE_VERSION',1)!=3 or getattr(fp,'_native_reader',None) is None:
         return  # Intentional old-format/reference checkouts cannot use the v2 extension.
     from ldr.native_bridge import Reader
     import ldr._native as module

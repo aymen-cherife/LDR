@@ -81,7 +81,7 @@ def _slots(value):
         return value
     if type(value) is tuple and all(type(name) is str for name in value):
         return value
-    if type(value) in (tuple, list):
+    if type(value) is tuple or type(value) is list:
         return tuple(name for name in value if type(name) is str)
     return None
 

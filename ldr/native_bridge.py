@@ -18,6 +18,8 @@ class Fallback:
         from . import fingerprint as fp
         self.walk=fp._Walk(fp.DEFAULT_BUDGET,True)
         self.sink=Sink()
+    def type_identity(self,kind):
+        return fp.type_identity(kind)
     def secret_key(self,value):
         return fp.is_secret_name(value)
     def secret_text(self,value):

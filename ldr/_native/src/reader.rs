@@ -467,6 +467,21 @@ impl ReaderCore {
                                     text(&mut self.buffers[target], b's', &data);
                                 }
                             }
+                        } else if ffi::PyType_Check(obj) != 0 {
+                            // Read the class's own namespace, bypassing its metaclass.
+                            immutable = false;
+                            let ns = Bound::<PyAny>::from_owned_ptr(py, ffi::PyType_GetDict(obj.cast()));
+                            let module = ffi::PyDict_GetItemString(ns.as_ptr(), c"__module__".as_ptr());
+                            if !module.is_null() && ffi::Py_TYPE(module) == std::ptr::addr_of_mut!(ffi::PyUnicode_Type) {
+                                let module = Bound::from_borrowed_ptr(py, module);
+                                let mut identity = unicode::payload(py, &module)?.into_owned();
+                                identity.push(b'.');
+                                let qualname = Bound::from_owned_ptr(py, ffi::PyType_GetQualName(obj.cast()));
+                                identity.extend_from_slice(&unicode::payload(py, &qualname)?);
+                                text(&mut self.buffers[target], b'C', &identity);
+                            } else {
+                                delegate = Some((obj, target))
+                            }
                         } else if self.special.iter().any(|t| t.as_ptr() == kind.cast()) {
                             delegate = Some((obj, target))
                         } else {
@@ -615,6 +630,9 @@ impl ReaderCore {
                             )? {
                                 if ffi::Py_TYPE(obj) != kind {
                                     delegate = Some((obj, target));
+                                } else if let Some(name) = &layout.internal {
+                                    immutable = false;
+                                    text(&mut self.buffers[target], b'L', name);
                                 } else if let Some(mut state) = if layout.meta_object
                                     || !layout.has_dict
                                 {
@@ -769,7 +787,8 @@ impl ReaderCore {
         result.set_item("delegated", delegated)?;
         let types = PyDict::new(py);
         for (kind, count) in self.delegations.values() {
-            types.set_item(kind.bind(py), count)?;
+            let identity = self.fallback.bind(py).call_method1("type_identity", (kind.bind(py),))?;
+            types.set_item(identity, count)?;
         }
         result.set_item("delegated_by_type", types)?;
         result.set_item("status", status)?;

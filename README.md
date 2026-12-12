@@ -289,3 +289,9 @@ Fork children disable inherited recording before using locks or transport and ne
 Generator and coroutine bookkeeping is released after close, unwind, garbage collection and recorder stop. Suspended receivers are weakly held so recording cannot keep a receiver-generator cycle alive. Unfinished record counts also include generators closed by CPython without a Python return/unwind monitoring event; these records have no invented return value.
 
 The final serialized last.json remains below 30,000 characters after machine facts merge. Oversized fields stay whole in the owning run result; summary.full_result gives its relative path and full serialized character count, and summary.moved names each relocated part with its character count. Each relocated value points to its JSON path in that file. LDR inspection, rerun and evaluation readers follow the reference automatically. The authoritative run file retains the complete payload before preview trimming, including when SQLite section copies are unavailable. Existing run_sections references remain readable.
+
+Signature format v3 never calls custom timezone methods while comparing
+values: nonstandard tzinfo is read as object state. LDR's own instances and
+modules are named leaves, so an internal LDR change does not become user
+state. Previous signature formats are explicitly not compared; see
+[the signature specification](docs/signature-v2.md#format-v3-c2).

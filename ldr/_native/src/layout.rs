@@ -36,6 +36,7 @@ impl Gone {
 }
 pub struct Layout {
     pub identity: Vec<u8>,
+    pub internal: Option<Vec<u8>>,
     pub slots: Vec<(Arc<Vec<u8>>, isize)>,
     pub _weak: Py<PyAny>,
     pub meta_object: bool,
@@ -120,6 +121,12 @@ pub unsafe fn get<P: FnMut()>(
         drop(removed);
     }
     protect();
+    let own_ns = Bound::<PyAny>::from_owned_ptr(py, ffi::PyType_GetDict(kind));
+    let module = ffi::PyDict_GetItemString(own_ns.as_ptr(), c"__module__".as_ptr());
+    let internal = if !module.is_null() && ffi::Py_TYPE(module) == std::ptr::addr_of_mut!(ffi::PyUnicode_Type) {
+        let name = bytes(py, module)?;
+        name == b"ldr" || name.starts_with(b"ldr.")
+    } else { false };
     let meta_object = kind == enum_meta;
     let meta = ffi::Py_TYPE(kind.cast());
     // A tuple subclass may install __getattr__ while retaining the base
@@ -147,7 +154,7 @@ pub unsafe fn get<P: FnMut()>(
     let mut tuple = false;
     let mut tuple_names = None;
     let mut has_dict = false;
-    for i in 0..ffi::PyTuple_Size(mro) {
+    for i in 0..if internal {0} else {ffi::PyTuple_Size(mro)} {
         let owner = ffi::PyTuple_GetItem(mro, i) as *mut ffi::PyTypeObject;
         if owner == std::ptr::addr_of_mut!(ffi::PyTuple_Type) {
             tuple = true
@@ -211,7 +218,7 @@ pub unsafe fn get<P: FnMut()>(
     let mut slots = Vec::new();
     let mut declared_state = false;
     let mut declarations = Vec::new();
-    for index in (0..if meta_object {
+    for index in (0..if meta_object || internal {
         0
     } else {
         ffi::PyTuple_Size(mro)
@@ -322,7 +329,7 @@ pub unsafe fn get<P: FnMut()>(
             slots.push((Arc::new(name), (*member).offset));
         }
     }
-    if !meta_object && !tuple && !declared_state && !has_dict {
+    if !internal && !meta_object && !tuple && !declared_state && !has_dict {
         return Ok(None);
     }
     let namespace = Bound::<PyAny>::from_owned_ptr(py, ffi::PyType_GetDict(kind));
@@ -336,7 +343,14 @@ pub unsafe fn get<P: FnMut()>(
     if ffi::Py_TYPE(qualname.as_ptr()) != std::ptr::addr_of_mut!(ffi::PyUnicode_Type) {
         return Ok(None);
     }
+    let internal_name = if internal { Some(unicode::payload(py, &qualname)?.into_owned()) } else { None };
     identity.extend_from_slice(&unicode::payload(py, &qualname)?);
+    if internal {
+        if PyType_Watch(WATCHER.load(Ordering::Relaxed), kind.cast()) < 0 { return Err(PyErr::fetch(py)); }
+        let key = ffi::PyUnicode_InternFromString(c"__class__".as_ptr());
+        _PyType_Lookup(kind, key);
+        ffi::Py_DECREF(key);
+    }
     let version = (*kind).tp_version_tag;
     protect();
     let callback = Py::new(
@@ -354,6 +368,7 @@ pub unsafe fn get<P: FnMut()>(
         return Ok(None);
     }
     let layout = Arc::new(Layout {
+        internal: internal_name,
         identity,
         slots,
         meta_object,

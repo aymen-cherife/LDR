@@ -103,7 +103,7 @@ class Samples:
             total_ns += elapsed
             nodes += result['visited']
             delegated += result['delegated']
-            delegated_types.update({fp.type_identity(kind):count for kind,count in result['delegated_by_type'].items()})
+            delegated_types.update(result['delegated_by_type'])
             row = by_type[label]
             row[0] += 1
             row[1] += result['visited']

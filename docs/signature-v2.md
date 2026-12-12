@@ -22,3 +22,43 @@ Immutable fingerprint reuse is scoped to the effective node budget and redaction
 Each fingerprint result carries its own visited count, value type, status, ceiling outcome and normalization count. Size rows and work charges use this result. Process accounting adds deltas; native failure rollback subtracts only the failed attempt's counter changes.
 
 Reader, capture and selection failures use the same redacting exception formatter. An exception whose message cannot be converted to text is disclosed with a message-unavailable placeholder.
+
+## Format v3 (C2)
+
+Format v3 supersedes v2 in this document. Existing tags and encodings remain
+unless described below; runs now store `signature_version: 3`. A previous
+v1 or v2 recording is not compared and the format mismatch is disclosed.
+
+The walk does not invoke program callbacks. Exact `datetime.timezone` and
+exact `zoneinfo.ZoneInfo` retain the offset encoding above. A datetime or
+time with any other tzinfo writes its date/time components, then `o` and
+one structural child containing that tzinfo's fields. It never calls that
+object's `utcoffset`, `dst` or `tzname`. Its child consumes normal node budget.
+
+An instance whose type's module is exactly `ldr` or begins `ldr.` is one
+`L` length-prefixed qualname leaf, consuming one node. Its internal fields
+are not user evidence. An exact module object named `ldr` or `ldr.*` is one
+`V` length-prefixed module-name leaf. Similar prefixes such as `ldr_user`
+remain ordinary user values. Class objects use the named-class leaf for
+any metaclass, bypassing the metaclass's attribute hooks.
+
+A function's non-string, non-None `__module__` is encoded with `y`, its
+structural module child and an `n` length-prefixed qualname. Ordinary
+string/None module identities retain `Y`. A partial whose keywords have
+non-exact-string keys writes `k` and the whole keyword dictionary instead
+of sorting those keys; insertion order and each key/value are retained.
+These cases previously could execute user formatting or comparison code.
+
+Type dispatch compares identities, never metaclass equality. Secret-name
+checks use the builtin string payload without reading a program object's
+`__class__`. Native delegation statistics are keyed by safe module/qualname
+strings instead of hashing class objects. Container subclasses are read
+through builtin base iterators; member slots and instance dictionaries use
+only their concrete CPython descriptors. Properties and arbitrary
+descriptors, custom attribute access, repr/str, iter/len, and comparison
+hooks are not called. Exact Decimal's C string conversion and the exact
+standard timezone implementations have no program override dispatch.
+
+Even an exact standard timezone may hold a timedelta subclass. Offset days,
+seconds and microseconds are read through timedelta's own member descriptors,
+not through that subclass's properties.

@@ -1,6 +1,7 @@
 """Independent v2 wire oracle and path log. No production traversal helpers."""
 import abc
 import datetime as dt
+import zoneinfo
 import decimal
 import functools
 import hashlib
@@ -172,7 +173,13 @@ def oracle(value, root, children, partial=False):
         data = None
         status = 'encoded'
         nested = []
-        if value is UNSET: data = b'u'; status = 'unset'
+        namespace = types.ModuleType.__dict__['__dict__'].__get__(value) if kind is types.ModuleType else None
+        module = namespace.get('__name__') if namespace is not None else type.__dict__['__module__'].__get__(kind)
+        internal = type(module) is str and (module == 'ldr' or module.startswith('ldr.'))
+        if internal:
+            name = module if namespace is not None else type.__dict__['__qualname__'].__get__(kind)
+            data = text(b'V' if namespace is not None else b'L',name.encode('utf8','surrogatepass'))
+        elif value is UNSET: data = b'u'; status = 'unset'
         elif value is None: data = b'N'
         elif kind is bool: data = b'T' if value else b'F'
         elif kind is int: data = integer(value)
@@ -189,8 +196,14 @@ def oracle(value, root, children, partial=False):
             if fp._looks_secret(bytes(value).decode('latin1')): status='redacted'; data=b''
             else: data = text(b'b' if kind is bytes else b'B',bytes(value))
         elif kind is decimal.Decimal: data=text(b'D',str(value).encode())
-        elif kind in (type,abc.ABCMeta): data=text(b'C',identity(value).encode())
-        elif kind in (types.FunctionType,types.BuiltinFunctionType): data=text(b'Y',(str(value.__module__)+'.'+value.__qualname__).encode('utf8','surrogatepass'))
+        elif any(owner is type for owner in type.__dict__['__mro__'].__get__(kind)): data=text(b'C',identity(value).encode())
+        elif kind is types.FunctionType or kind is types.BuiltinFunctionType:
+            module=value.__module__
+            if type(module) is str or module is None:
+                data=text(b'Y',(('None' if module is None else module)+'.'+value.__qualname__).encode('utf8','surrogatepass'))
+            else:
+                data=b'y'
+                nested=[('node',module,(path,'field','module'),target),('bytes',text(b'n',value.__qualname__.encode('utf8','surrogatepass')),(path,'field','qualname'),target)]
         elif kind in (dt.datetime,dt.date,dt.time,dt.timedelta):
             if kind is dt.timedelta: data=b'Mt'+struct.pack('<qII',value.days,value.seconds,value.microseconds)
             else:
@@ -198,8 +211,17 @@ def oracle(value, root, children, partial=False):
                 if kind is not dt.time: data+=struct.pack('<HBB',value.year,value.month,value.day)
                 if kind is not dt.date:
                     data+=struct.pack('<BBBI',value.hour,value.minute,value.second,value.microsecond)
-                    offset=value.utcoffset()
-                    data+=b'n' if offset is None else b'z'+int(offset.total_seconds()*1_000_000).to_bytes(8,'little',signed=True)
+                    zone=value.tzinfo
+                    if zone is not None and type(zone) is not dt.timezone and type(zone) is not zoneinfo.ZoneInfo:
+                        data+=b'o'
+                        nested=[('node',zone,(path,'field','tzinfo'),target)]
+                    else:
+                        offset=value.utcoffset()
+                        if offset is None: data+=b'n'
+                        else:
+                            desc=dt.timedelta.__dict__
+                            micros=(desc['days'].__get__(offset)*86400+desc['seconds'].__get__(offset))*1_000_000+desc['microseconds'].__get__(offset)
+                            data+=b'z'+micros.to_bytes(8,'little',signed=True)
         elif kind is range: data=b'R'+integer(value.start)+integer(value.stop)+integer(value.step)
         elif value is Ellipsis: data=b'E'
         elif value is NotImplemented: data=b'X'
@@ -209,8 +231,12 @@ def oracle(value, root, children, partial=False):
         elif kind is functools.partial:
             data=b'P'
             nested=[('node',value.func,(path,'field','func'),target),('node',value.args,(path,'field','args'),target),('bytes',len(value.keywords).to_bytes(8,'little'),(path,'field','keywords'),target)]
-            for name in sorted(value.keywords):
-                nested.extend([('bytes',text(b'n',name.encode()),(path,'key',name),target),('node',value.keywords[name],(path,'field',name),target)])
+            if any(type(name) is not str for name in value.keywords):
+                nested[-1]=('bytes',b'k',(path,'field','keywords'),target)
+                nested.append(('node',value.keywords,(path,'field','keyword-items'),target))
+            else:
+                for name in sorted(value.keywords):
+                    nested.extend([('bytes',text(b'n',name.encode()),(path,'key',name),target),('node',value.keywords[name],(path,'field',name),target)])
         else:
             marker=id(value)
             if marker in active:

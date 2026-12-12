@@ -148,7 +148,7 @@ def test_existing_numeric_coverage_stays_native_in_bulk(value):
     assert parity(reader(),value)['delegated']==0
 
 
-def test_fallback_detects_a_resized_outer_set():
+def test_key_class_property_does_not_resize_outer_set():
     engine=reader()
     class Entry: pass
     class Key:
@@ -159,7 +159,8 @@ def test_fallback_detects_a_resized_outer_set():
     entry=Entry();entry.mapping={Key():1}
     outer={entry}
     result=engine.walk(outer)
-    assert result['status']==fp.FAILED
+    assert result['status']=='complete'
+    assert len(outer)==1
 
 
 def test_cached_class_can_be_collected_during_a_native_walk():
@@ -314,3 +315,19 @@ def test_shared_tuple_payload_preserves_each_visit_and_its_context():
     for text in ("ghp_" + "a" * 36, "/tmp/part", "\ud800", "x=y"):
         path = Path(("name", text))
         parity(engine, [path, path])
+
+
+def test_fallback_detects_a_resized_outer_set(monkeypatch):
+    from ldr.native_bridge import Fallback
+    class Entry: pass
+    outer={Entry()}
+    original=Fallback.start
+    def mutate(bridge,value,*args):
+        outer.add(2)
+        return original(bridge,value,*args)
+    monkeypatch.setattr(Fallback,'start',mutate)
+    # An exact Decimal delegates, inside the set's ordinary object element.
+    import decimal
+    next(iter(outer)).value=decimal.Decimal('1.5')
+    result=reader().walk(outer)
+    assert result['status']==fp.FAILED

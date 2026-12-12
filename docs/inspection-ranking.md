@@ -166,3 +166,9 @@ with the invocation owner, not a second strong-reference cache.
 
 Ready GC cleanup is also deferred while the current thread owns the stats lock,
 so cleanup cannot invert the recording path's stream-to-stats lock order.
+
+Comparison signatures use format v3: custom tzinfo fields are read without
+calling timezone methods, and LDR instances/modules are named leaves. This
+changes comparison bytes, not the existing rendered detail-state format.
+Old-format recordings are disclosed as not compared. See signature-v2.md,
+section “Format v3 (C2)”, for the complete encoding changes.

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import abc
 import datetime
+import zoneinfo
 import decimal
 import functools
 import hashlib
@@ -28,8 +29,8 @@ import threading
 from contextvars import ContextVar
 from typing import Any
 
-from .redact import contains_secret, is_secret_name, same_text_policy, text_policy
-from .structure import read, type_identity, type_label
+from .redact import contains_secret, is_secret_name as _policy_secret_name, same_text_policy, text_policy
+from .structure import read, type_identity, type_label, _TYPE_MRO, _TYPE_MODULE, _TYPE_QUALNAME
 
 UNSUPPORTED = "unsupported"  # a type we do not read structurally (yet)
 UNKNOWN = "unknown"  # budget exhausted: we cannot say equal or different
@@ -39,7 +40,35 @@ FAILED = "failed"  # reading the value raised
 STATUSES = (UNSUPPORTED, UNKNOWN, REDACTED, FAILED)
 
 DIGEST_BYTES = 16
-SIGNATURE_VERSION = 2
+SIGNATURE_VERSION = 3
+
+
+def is_secret_name(value):
+    # isinstance can read a program object's __class__. Regexes need only the
+    # builtin string payload, not a subclass's methods.
+    kind = type(value)
+    if kind is str:
+        return _policy_secret_name(value)
+    if any(owner is str for owner in _TYPE_MRO(kind)):
+        return _policy_secret_name(str.__str__(value))
+    return False
+
+
+def _internal_leaf(value):
+    kind = type(value)
+    if kind is types.ModuleType:
+        name = types.ModuleType.__dict__["__dict__"].__get__(value).get("__name__")
+        return (b"V", name) if type(name) is str and (name == "ldr" or name.startswith("ldr.")) else None
+    module = _TYPE_MODULE(kind)
+    if type(module) is str and (module == "ldr" or module.startswith("ldr.")):
+        name = _TYPE_QUALNAME(kind)
+        return b"L", name
+    return None
+
+
+def _custom_zone(value):
+    zone = value.tzinfo
+    return zone is not None and type(zone) is not datetime.timezone and type(zone) is not zoneinfo.ZoneInfo
 
 
 def _u64(number: int) -> bytes:
@@ -61,7 +90,11 @@ def _offset(value) -> bytes:
     offset = value.utcoffset()
     if offset is None:
         return b"n"
-    microseconds = (offset.days * 86400 + offset.seconds) * 1_000_000 + offset.microseconds
+    fields = datetime.timedelta.__dict__
+    days = fields['days'].__get__(offset)
+    seconds = fields['seconds'].__get__(offset)
+    micros = fields['microseconds'].__get__(offset)
+    microseconds = (days * 86400 + seconds) * 1_000_000 + micros
     return b"z" + struct.pack("<q", microseconds)
 
 
@@ -409,13 +442,19 @@ class _Walk:
         elif kind is decimal.Decimal:
             self.immutable = False
             self._text(b"D", str(value).encode(), out)
-        elif kind in (list, tuple, dict, set, frozenset):
+        elif any(kind is base for base in (list, tuple, dict, set, frozenset)):
             if kind is not tuple and kind is not frozenset:
                 self.immutable = False
             return self._container(kind, value, out)
         else:
             self.immutable = False
-            if kind is types.MethodType or kind is functools.partial:
+            internal = _internal_leaf(value)
+            if internal is not None:
+                self._text(internal[0], internal[1].encode("utf-8", "surrogatepass"), out)
+                return None
+            if (kind is types.MethodType or kind is functools.partial
+                    or kind is types.FunctionType or kind is types.BuiltinFunctionType
+                    or ((kind is datetime.datetime or kind is datetime.time) and _custom_zone(value))):
                 return self._callable(kind, value, out)
             if not self._known_leaf(kind, value, out):
                 return self._object(value, out)
@@ -423,10 +462,13 @@ class _Walk:
 
     def _known_leaf(self, kind: type, value: Any, out: hashlib.blake2b) -> bool:
         """Exact standard types whose state we can read without user code."""
-        if kind is type or kind is abc.ABCMeta:
+        if any(owner is type for owner in _TYPE_MRO(kind)):
             self._text(b"C", type_identity(value).encode(), out)
         elif kind is types.FunctionType or kind is types.BuiltinFunctionType:
-            name = f"{value.__module__}.{value.__qualname__}"
+            module = value.__module__
+            if type(module) is not str and module is not None:
+                return False  # the callable path encodes this value structurally
+            name = ("None" if module is None else str.__str__(module)) + "." + str.__str__(value.__qualname__)
             # A name, never a read: for a built-in bound method (``[].append``) that is the
             # name only, not the object it is bound to.
             self._text(b"Y", name.encode("utf-8", "surrogatepass"), out)
@@ -449,7 +491,18 @@ class _Walk:
         return True
 
     def _callable(self, kind, value, out):
-        if kind is types.MethodType:
+        if kind is datetime.datetime or kind is datetime.time:
+            out.update(b"MD" + _date(value) if kind is datetime.datetime else b"MT")
+            out.update(struct.pack("<BBBI", value.hour, value.minute, value.second, value.microsecond))
+            out.update(b"o")
+            yield value.tzinfo, out
+        elif kind is types.FunctionType or kind is types.BuiltinFunctionType:
+            if self._known_leaf(kind, value, out):
+                return
+            out.update(b"y")
+            yield value.__module__, out
+            self._text(b"n", str.__str__(value.__qualname__).encode("utf-8", "surrogatepass"), out)
+        elif kind is types.MethodType:
             # The function's name and the receiver's type. The receiver itself is not read:
             # a method is a way to call something, not a value to compare.
             out.update(b"m")
@@ -462,8 +515,13 @@ class _Walk:
             out.update(b"P")
             yield value.func, out
             yield value.args, out
-            out.update(_u64(len(value.keywords)))
-            for key in sorted(value.keywords):
+            keywords = value.keywords
+            if any(type(key) is not str for key in keywords):
+                out.update(b"k")
+                yield keywords, out
+                return
+            out.update(_u64(len(keywords)))
+            for key in sorted(keywords):
                 if is_secret_name(key):
                     raise _Stop(REDACTED)
                 self._text(b"n", key.encode("utf-8", "surrogatepass"), out)
@@ -591,9 +649,9 @@ def _shallow(item: Any) -> str:
     """One part of a sketch: its type and size, and the value itself when it is a small scalar."""
     kind = type(item)
     label = type_identity(kind)
-    if kind in (int, float, bool) or item is None:
+    if any(kind is base for base in (int, float, bool)) or item is None:
         return f"{label}={item!r}"
-    if kind in (str, bytes, bytearray, list, tuple, dict, set, frozenset):
+    if any(kind is base for base in (str, bytes, bytearray, list, tuple, dict, set, frozenset)):
         return f"{label}[{len(item)}]"
     return label
 
@@ -602,7 +660,7 @@ def _sketch(value: Any) -> str:
     """A digest of a value's type, size and top-level parts. Never calls user code."""
     kind = type(value)
     parts: list[str] = [type_identity(kind)]
-    if kind in (list, tuple):
+    if kind is list or kind is tuple:
         parts.append(f"len={len(value)}")
         parts += [_shallow(item) for item in value[:32]]
         parts.append("...")
@@ -614,7 +672,7 @@ def _sketch(value: Any) -> str:
                 parts.append(f"{key}:{_shallow(item)}")
             else:
                 parts.append(f"{_shallow(key)}:{_shallow(item)}")
-    elif kind in (set, frozenset):
+    elif kind is set or kind is frozenset:
         parts.append(f"len={len(value)}")
         parts += sorted(_shallow(item) for item in value)[:64]
     else:
@@ -625,7 +683,7 @@ def _sketch(value: Any) -> str:
                 if name is not None and is_secret_name(name):
                     raise _Stop(REDACTED)
                 parts.append(f"{name}:{_shallow(item)}")
-        elif hasattr(kind, "__len__"):
+        elif any("__len__" in type.__dict__["__dict__"].__get__(owner) for owner in _TYPE_MRO(kind)):
             parts.append("sized")
     digest = hashlib.blake2b("\x1f".join(parts).encode("utf-8", "surrogatepass"), digest_size=DIGEST_BYTES)
     token = digest.hexdigest() + SKETCH_MARK
@@ -683,7 +741,7 @@ def fingerprint_details(
                     _value_cache.clear()
                 _value_cache[key] = found
             return found
-        if type(value) in (tuple, frozenset):
+        if type(value) is tuple or type(value) is frozenset:
             # A deeply immutable value keeps its fingerprint between calls (see IDENTITY_LIMIT).
             _current_caches()
             identity_key = ((id(value), partial_ok) if budget.max_nodes is None

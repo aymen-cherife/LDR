@@ -15,7 +15,7 @@ if OUT and os.environ.get('LDR_RUN_CHILD')=='1':
    try:result=capture(self,*args,**kwargs)
    finally:native_ns+=time.perf_counter_ns()-start
    handoffs+=result['delegated']
-   for kind,count in result['delegated_by_type'].items():by_type[kind.__module__+'.'+kind.__qualname__]+=count
+   for kind,count in result['delegated_by_type'].items():by_type[kind]+=count
    return result
   Reader.capture=native_capture
  original=fp._fingerprint_details

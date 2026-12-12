@@ -206,10 +206,11 @@ def test_reader_unknown_key_policy_and_delegated_normalization():
     engine=reader()
     class Key:
         @property
-        def __class__(self): return str
+        def __class__(self): raise AssertionError('program property ran')
     value={Key():1}
     actual=engine.walk(value)
-    assert actual['status']==fp.FAILED
+    assert actual['status']=='complete'
+    assert actual['bytes']==python_wire(value)[0]
     assert actual['delegated']==1
     assert engine.walk('label='+os.path.join(tempfile.gettempdir(),'tmpnative','é'))['normalized']==1
 
@@ -278,7 +279,7 @@ def test_recording_contract_ceiling(value,ceiling):
     assert result['over_ceiling']==(ceiling is not None and result['visited']>ceiling)
 
 
-def test_fallback_protects_pending_values_and_detects_dict_resize():
+def test_fallback_protects_pending_values_and_detects_dict_resize(monkeypatch):
     import gc
     engine=reader()
     class Cached: pass
@@ -287,13 +288,15 @@ def test_fallback_protects_pending_values_and_detects_dict_resize():
     import weakref
     reference=weakref.ref(Cached)
     del Cached
-    class Key:
-        @property
-        def __class__(self):
-            cached.clear();gc.collect()
-            mapping['new']=[]
-            return Key
-    key=Key();mapping={key:[], 'last':[]}
+    from ldr.native_bridge import Fallback
+    original=Fallback.start
+    def mutate(bridge,value,*args):
+        cached.clear();gc.collect()
+        mapping['new']=[]
+        return original(bridge,value,*args)
+    monkeypatch.setattr(Fallback,'start',mutate)
+    import decimal
+    mapping={'delegated':decimal.Decimal('1.5'), 'last':[]}
     result=engine.capture(mapping)
     assert result['status']==fp.FAILED
     assert not cached and reference() is None

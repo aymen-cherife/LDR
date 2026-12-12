@@ -42,7 +42,7 @@ def test_unset_slots_are_tagged_and_counted_as_nodes():
 
 def test_versioned_invocation():
     from ldr.fingerprint import SIGNATURE_VERSION
-    assert SIGNATURE_VERSION == 2
+    assert SIGNATURE_VERSION == 3
 
 
 def test_previous_version_is_not_compared(tmp_path):
@@ -61,7 +61,7 @@ def test_previous_version_is_not_compared(tmp_path):
     db = sqlite3.connect(tmp_path / '.ldr' / 'traces.sqlite3')
     row = db.execute('SELECT id,invocation FROM runs').fetchone()
     invocation = json.loads(row[1])
-    assert invocation.pop('signature_version') == 2
+    assert invocation.pop('signature_version') == 3
     db.execute('UPDATE runs SET invocation=? WHERE id=?', (json.dumps(invocation), row[0]))
     db.commit()
     result = run()
@@ -152,7 +152,7 @@ def test_store_records_version_for_direct_start(tmp_path):
     import sqlite3
     with sqlite3.connect(store.path) as connection:
         invocation, = connection.execute('SELECT invocation FROM runs WHERE id=?', (store.run_id,)).fetchone()
-    assert json.loads(invocation)['signature_version'] == 2
+    assert json.loads(invocation)['signature_version'] == 3
 
 
 def test_previous_matching_test_with_other_format_is_not_used(tmp_path):
@@ -175,7 +175,7 @@ def test_previous_matching_test_with_other_format_is_not_used(tmp_path):
             connection.execute('INSERT INTO run_tests (run_id, worker, position, node_id) VALUES (?, ?, ?, ?)',
                                (run, 'main', 0, 'tests/test_sample.py::test_one'))
         assert previous.run_for_tests(connection, new.run_id, ['tests/test_sample.py::test_one']) == (None, None)
-        assert previous.incompatible_previous(connection, new.run_id) == 'signature format v1 is incompatible with v2'
+        assert previous.incompatible_previous(connection, new.run_id) == 'signature format v1 is incompatible with v3'
 
 
 def test_stored_object_equal_to_unset_marker_is_still_read():
@@ -204,7 +204,7 @@ def test_explicit_reference_version_mismatch_is_explained(tmp_path):
         invocation = json.loads(row)
         invocation.pop('signature_version')
         connection.execute('UPDATE runs SET invocation=? WHERE id=?', (json.dumps(invocation), old.run_id))
-        assert previous.incompatible_reference(connection, new.run_id, old.run_id) == 'signature format v1 is incompatible with v2'
+        assert previous.incompatible_reference(connection, new.run_id, old.run_id) == 'signature format v1 is incompatible with v3'
 
 
 def test_signature_reads_real_member_slots_after_in_place_declaration_edit():
@@ -282,7 +282,7 @@ def test_previous_format_then_new_format_is_compared(tmp_path):
     db.execute('UPDATE runs SET invocation=? WHERE id=?', (json.dumps(descriptor), run_id))
     db.commit()
     second = run()
-    assert 'signature format v1 is incompatible with v2' in second.stdout
+    assert 'signature format v1 is incompatible with v3' in second.stdout
     third = run()
     assert 'signature format v1 is incompatible' not in third.stdout
     payload = json.loads((tmp_path / '.ldr' / 'last.json').read_text())
@@ -391,10 +391,10 @@ def test_pytest_run_reports_previous_v1_mismatch(tmp_path):
     db.execute('UPDATE runs SET invocation=? WHERE id=?', (json.dumps(descriptor), run_id))
     db.commit()
     result = run()
-    assert 'signature format v1 is incompatible with v2' in result.stdout
+    assert 'signature format v1 is incompatible with v3' in result.stdout
     status = json.loads((tmp_path / '.ldr' / 'last.json').read_text())['status']
     assert not status.get('reference')
-    assert status['previous_unavailable'] == 'signature format v1 is incompatible with v2'
+    assert status['previous_unavailable'] == 'signature format v1 is incompatible with v3'
 
 
 def test_class_objects_and_c_members_keep_v1_fields(tmp_path):
