@@ -302,3 +302,9 @@ count and reason. When the lost callback makes subsequent call addresses
 uncertain, the affected test scope (or the whole script when no test scope
 is known) cannot support a verdict. A successful native-to-Python fallback
 that recovers the evidence is complete capture.
+
+`check_machine` preserves committed evidence from dead recordings and marks
+where they stopped. Those recordings remain eligible as the previous run:
+the committed prefix is compared, and unavailable calls are labelled
+**not compared (previous run died at ADDRESS)**. Normal `keep_runs` retention
+removes them later, like other recordings.

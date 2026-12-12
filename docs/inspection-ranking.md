@@ -185,3 +185,14 @@ captured, the entire previous recording's scope is explicitly uncertain.
 the stored call's reference field carries its coverage reason. Recorded
 calls outside a known affected test root are still compared. Successful
 native fallback is not loss. No evidence row is removed by this policy.
+
+## Dead recording coverage
+
+A dead supervisor's committed staging rows are promoted to their normal
+reader tables before its stored status is marked `died`, with its last
+recorded address. `check_machine` does not delete the evidence. An ownerless
+unfinished recording is treated the same way once no live or starting run
+can own it. The immediately preceding matching died/incomplete recording
+remains n-1: retained addresses are comparable, absent addresses carry a
+not-compared reason and count. Ordinary keep_runs retention still applies;
+rerun selection rules are unchanged.

@@ -6,7 +6,7 @@ printed when it is ready, and the Python start time is the run's own (launch to 
 call). It never blocks a run and never changes an exit code.
 
 It fixes what is LDR's own and says so: runs whose supervisor died are marked finished and their
-rows removed; runs beyond ``keep_runs`` are deleted (at the end of a run, with a run). What is not
+rows preserved; runs beyond ``keep_runs`` are deleted (at the end of a run, with a run). What is not
 LDR's (another process, another file, a live run) is never touched: the line gives the number and
 the exact command to run, for Windows and for Linux.
 
@@ -483,10 +483,11 @@ def unfinished_rows(connection) -> list[tuple[str, int]]:
 
 
 def clean_dead(ldr_dir: str, scan: dict, report: Report, *, rows: bool) -> None:
-    """Mark dead runs finished and (when ``rows``) remove the rows of runs that no process can own.
+    """Mark dead owners finished and preserve every committed evidence row.
 
-    A row of an unfinished run is deleted when the run's own state says its supervisor is dead, or
-    when it belongs to no run directory and nothing is alive or starting that could have made it."""
+    Move committed staging rows to their ordinary reader tables, then mark
+    coverage incomplete. Normal keep_runs retention alone removes recordings.
+    """
     dead_ids = set(scan["dead_ids"])
     for directory in scan["dead"]:
         try:
@@ -517,11 +518,25 @@ def clean_dead(ldr_dir: str, scan: dict, report: Report, *, rows: bool) -> None:
                     continue
                 if run_id in dead_ids or (run_id not in scan["owned"] and nobody_can_own_an_orphan):
                     stale.append(run_id)
-            if stale:
-                delete_rows(connection, stale)
-                report.fixes.append(f"deleted the rows of {len(stale)} run(s) that never finished")
-    except sqlite3.Error:
-        pass
+            for run_id in dead_ids:
+                row = connection.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
+                if row and (not row[0] or not json.loads(row[0]).get("died")) and run_id not in stale:
+                    stale.append(run_id)
+            for run_id in stale:
+                with connection:
+                    for table in ("call_records", "call_lookup"):
+                        connection.execute(f"INSERT INTO {table} SELECT * FROM {table}_stage WHERE run_id=?", (run_id,))
+                        connection.execute(f"DELETE FROM {table}_stage WHERE run_id=?", (run_id,))
+                    last = connection.execute(
+                        "SELECT frame_id FROM call_records WHERE run_id=? ORDER BY ordinal DESC,worker DESC LIMIT 1",
+                        (run_id,)).fetchone()
+                    row = connection.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
+                    status = json.loads(row[0]) if row and row[0] else {}
+                    status.update(died=True,last_address=last[0] if last else None)
+                    connection.execute("UPDATE runs SET status=? WHERE id=?", (json.dumps(status),run_id))
+                report.fixes.append(f"kept committed evidence of dead run {run_id} (last address: {last[0] if last else 'unknown'})")
+    except sqlite3.Error as error:
+        report.problems.append(Problem("dead_run", f"could not mark preserved dead-run evidence: {type(error).__name__}: {error}"))
 
 
 # ---------------------------------------------------------------- the checks

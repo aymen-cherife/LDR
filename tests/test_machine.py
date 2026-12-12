@@ -133,7 +133,7 @@ def test_a_run_that_died_a_moment_ago_is_dead_there_is_no_age_rule(ldr_dir):
     assert "fixed: marked dead run justnow finished (its supervisor was gone)" in report.lines()
 
 
-def test_the_rows_of_a_dead_run_are_deleted_and_a_live_runs_rows_are_kept(ldr_dir):
+def test_dead_and_live_rows_are_kept_with_dead_coverage_marked(ldr_dir):
     me = machine.process_identity(os.getpid())
     connection = database(ldr_dir)
     add_run(connection, "dead_row", finished=False)
@@ -146,11 +146,15 @@ def test_the_rows_of_a_dead_run_are_deleted_and_a_live_runs_rows_are_kept(ldr_di
     report = quick(ldr_dir)
     with closing(sqlite3.connect(ldr_dir / "traces.sqlite3")) as connection:
         left = {row[0] for row in connection.execute("SELECT id FROM runs")}
-    assert left == {"live_row", "orphan", "done"}  # a live run exists: the orphan may be its own
-    assert any("deleted the rows of 1 run(s) that never finished" in fix for fix in report.fixes)
+    assert left == {"dead_row", "live_row", "orphan", "done"}
+    with closing(sqlite3.connect(ldr_dir / "traces.sqlite3")) as connection:
+        dead=json.loads(connection.execute("SELECT status FROM runs WHERE id='dead_row'").fetchone()[0])
+        assert dead['died'] and dead['last_address'] is None
+        assert connection.execute("SELECT status FROM runs WHERE id='live_row'").fetchone()[0] is None
+    assert any("kept committed evidence of dead run dead_row" in fix for fix in report.fixes)
 
 
-def test_an_unfinished_row_that_no_run_owns_is_deleted_when_nothing_is_alive_or_starting(ldr_dir):
+def test_orphaned_committed_evidence_is_preserved_when_no_owner_can_be_alive(ldr_dir):
     connection = database(ldr_dir)
     add_run(connection, "orphan", finished=False)
     connection.close()
@@ -161,8 +165,9 @@ def test_an_unfinished_row_that_no_run_owns_is_deleted_when_nothing_is_alive_or_
     (ldr_dir / "runs" / "starting").rmdir()
     report = quick(ldr_dir)
     with closing(sqlite3.connect(ldr_dir / "traces.sqlite3")) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0
-    assert any("deleted the rows of 1 run(s)" in fix for fix in report.fixes)
+        row=connection.execute("SELECT status FROM runs WHERE id='orphan'").fetchone()
+        assert row is not None and json.loads(row[0])['died']
+    assert any("kept committed evidence of dead run orphan" in fix for fix in report.fixes)
 
 
 def test_the_processes_using_the_cpu_are_facts_with_stop_commands_and_ldrs_own_have_none(ldr_dir, monkeypatch):
@@ -352,7 +357,7 @@ def test_a_check_that_fails_does_not_fail_the_run(tmp_path):
     assert "the check failed" in result.stderr and "check broke" in result.stderr
 
 
-def test_a_later_check_removes_rows_of_a_run_already_marked_dead(ldr_dir):
+def test_a_later_check_preserves_rows_of_a_run_already_marked_dead(ldr_dir):
     with closing(database(ldr_dir)) as connection:
         add_run(connection, "dead", finished=False)
     write_state(ldr_dir, "dead", state="running", pid=0, store_run_id="dead")
@@ -361,4 +366,5 @@ def test_a_later_check_removes_rows_of_a_run_already_marked_dead(ldr_dir):
     quick(ldr_dir)
 
     with closing(sqlite3.connect(ldr_dir / "traces.sqlite3")) as connection:
-        assert connection.execute("SELECT id FROM runs").fetchall() == []
+        row=connection.execute("SELECT id,status FROM runs").fetchone()
+        assert row[0]=='dead' and json.loads(row[1])['died']
