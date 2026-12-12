@@ -57,6 +57,49 @@ class _Tail:
                 pass
 
 
+class _Diagnostics:
+    """Memory-only supervisor-to-waiter route, independent of result-disk writes."""
+    def __init__(self):
+        from multiprocessing.connection import Listener
+        self.key = os.urandom(16)
+        self.listener = Listener(("127.0.0.1", 0), family="AF_INET", authkey=self.key)
+        self.connection = None
+        self.token = f"{self.listener.address}|{self.key.hex()}"
+
+    def drain(self, out, err, state):
+        import select
+        if self.connection is None:
+            socket = self.listener._listener._socket
+            if not select.select([socket], [], [], 0)[0]:
+                return
+            self.connection = self.listener.accept()
+        try:
+            while self.connection.poll():
+                message = self.connection.recv()
+                if message[0] == "diagnostic":
+                    print(message[1], file=sys.stderr, flush=True)
+                elif message[0] == "status":
+                    state.update(message[1])
+                elif message[0] == "output":
+                    tail = out if message[1] == "stdout.log" else err
+                    tail.drain()  # persisted prefix precedes the forwarded suffix
+                    target = getattr(tail.out, "buffer", None)
+                    if target is not None:
+                        target.write(message[2])
+                    else:
+                        tail.out.write(message[2].decode("utf8", "replace"))
+                    tail.out.flush()
+                else:
+                    print(f"LDR: unknown diagnostic message {message[0]!r}", file=sys.stderr)
+        except (OSError, EOFError):
+            return
+
+    def close(self):
+        if self.connection is not None:
+            self.connection.close()
+        self.listener.close()
+
+
 def _forward_stdin(connection) -> None:
     try:
         stream = sys.stdin.fileno()
@@ -96,7 +139,8 @@ def run(argv: list[str], project_root: str) -> int:
     from .previous import keep_runs
 
     check = machine.Background(ldr_dir, keep_runs(project_root))  # beside the run's start: nothing waits for it
-    launch = spawn_detached(rundir, {"argv": argv, "project_root": project_root, "cwd": cwd,
+    diagnostics = _Diagnostics()
+    launch = spawn_detached(rundir, {"diagnostics": diagnostics.token, "argv": argv, "project_root": project_root, "cwd": cwd,
                                      "env": dict(os.environ), "started": started})
     try:
         identity = json.loads(launch.stdout or b"{}")
@@ -107,6 +151,7 @@ def run(argv: list[str], project_root: str) -> int:
         detail = (launch.stderr or b"").decode("utf-8", "replace").strip().splitlines()[-1:]
         print(f"LDR: the launcher of run {run_id} failed ({reason}{': ' + detail[0] if detail else ''}); the run did not start (see {rundir})",
               file=sys.stderr)
+        diagnostics.close()
         return 2
 
     state = {"state": "starting", **identity}
@@ -120,6 +165,7 @@ def run(argv: list[str], project_root: str) -> int:
             out.drain()
             err.drain()
             state = read_state(rundir) or state
+            diagnostics.drain(out, err, state)
             if connection is None and state.get("control"):
                 # The supervisor says where to send stdin once the program is running.
                 try:
@@ -140,6 +186,7 @@ def run(argv: list[str], project_root: str) -> int:
                 state = read_state(rundir) or state  # the last word, in case it was written as it exited
                 out.drain()
                 err.drain()
+                diagnostics.drain(out, err, state)
                 if state.get("state") == "finished":
                     if state.get("dead"):
                         print(f"LDR: the supervisor of run {run_id} is gone without a result (see {rundir})", file=sys.stderr)
@@ -152,6 +199,7 @@ def run(argv: list[str], project_root: str) -> int:
             time.sleep(POLL)
         out.drain()
         err.drain()
+        diagnostics.drain(out, err, state)
     except KeyboardInterrupt:
         print(
             f"\nLDR: stopped waiting. The run continues; its result: ldr status {run_id}",
@@ -159,6 +207,7 @@ def run(argv: list[str], project_root: str) -> int:
         )
         return 130
     finally:
+        diagnostics.close()
         if connection:
             try:
                 connection.close()

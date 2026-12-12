@@ -196,3 +196,12 @@ can own it. The immediately preceding matching died/incomplete recording
 remains n-1: retained addresses are comparable, absent addresses carry a
 not-compared reason and count. Ordinary keep_runs retention still applies;
 rerun selection rules are unchanged.
+
+Write-error diagnostics do not depend on writing another file on the same
+disk. The waiting command opens an authenticated loopback channel before
+supervisor launch; its token travels only in the existing private launch
+pipe. Log/state errors reach the waiting command on that channel. Unwritten
+log bytes are forwarded after their persisted prefix; final run state can
+travel in memory when its file cannot be saved. Stopping the waiter does
+not stop the recording. No new command, setting, result field or deadline
+is introduced by this channel.

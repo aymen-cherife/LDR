@@ -31,7 +31,8 @@ def run_directory(ldr_dir: str, run_id: str) -> str:
 class State:
     """``state.json`` of one run: the supervisor writes it, anyone may read it."""
 
-    def __init__(self, directory: str):
+    def __init__(self, directory: str, diagnostic=None):
+        self.diagnostic = diagnostic
         self.path = os.path.join(directory, "state.json")
         self.fields: dict = {}
         self.lock = threading.Lock()
@@ -42,17 +43,23 @@ class State:
                 fields.pop("state", None)  # a late progress write must not reopen a finished run
             self.fields.update(fields)
             temporary = f"{self.path}.{os.getpid()}.tmp"
-            with open(temporary, "w", encoding="utf-8") as handle:
-                json.dump(self.fields, handle)
-            # Windows refuses to replace a file that a reader has open at that instant.
-            for attempt in range(200):
-                try:
-                    os.replace(temporary, self.path)
-                    return
-                except PermissionError:
-                    if attempt == 199:
-                        raise
-                    time.sleep(0.01)
+            try:
+                with open(temporary, "w", encoding="utf-8") as handle:
+                    json.dump(self.fields, handle)
+                # Windows refuses to replace a file that a reader has open at that instant.
+                for attempt in range(200):
+                    try:
+                        os.replace(temporary, self.path)
+                        return
+                    except PermissionError:
+                        if attempt == 199:
+                            raise
+                        time.sleep(0.01)
+            except OSError as error:
+                if self.diagnostic:
+                    from .node import capture_error
+                    self.diagnostic(("diagnostic", f"LDR could not write {self.path}: {capture_error(error)}"))
+                raise
 
 
 def alive(pid: int) -> bool:
@@ -123,13 +130,39 @@ def _start_real(rundir: str, spec: bytes) -> None:
     print(json.dumps({"pid": process.pid, "pid_start": identity[0] if identity else None}), flush=True)
 
 
-def _pump(stream, path: str) -> None:
-    with open(path, "ab", buffering=0) as log:
+def _pump(stream, path: str, diagnostic=None) -> None:
+    log = None
+    def failed(error):
+        if diagnostic is None:
+            raise error
+        from .node import capture_error
+        diagnostic(("diagnostic", f"LDR could not write {path}: {capture_error(error)}; unwritten output is forwarded to the waiting command"))
+    try:
+        try:
+            log = open(path, "ab", buffering=0)
+        except OSError as error:
+            failed(error)
         while True:
             chunk = os.read(stream.fileno(), 65536)
             if not chunk:
                 return
-            log.write(chunk)
+            position = 0
+            while log is not None and position < len(chunk):
+                try:
+                    written = log.write(chunk[position:])
+                    if not written:
+                        raise OSError("log write made no progress")
+                    position += written
+                except OSError as error:
+                    failed(error)
+                    try: log.close()
+                    except OSError: pass
+                    log = None
+            if position < len(chunk):
+                diagnostic(("output", os.path.basename(path), chunk[position:]))
+    finally:
+        if log is not None:
+            log.close()
 
 
 def _control(listener, process) -> None:
@@ -159,7 +192,7 @@ def _control(listener, process) -> None:
 
 
 def supervise(rundir: str) -> int:
-    from multiprocessing.connection import Listener
+    from multiprocessing.connection import Listener, Client
 
     from .interpreter import run_in_child
 
@@ -168,14 +201,28 @@ def supervise(rundir: str) -> int:
     os.environ.clear()
     os.environ.update(spec["env"])
     ldr_dir = os.path.join(spec["cwd"], ".ldr")
-    state = State(rundir)
+    said: list[str] = []
+    channel = None
+    if spec.get("diagnostics"):
+        address, key = spec["diagnostics"].rsplit("|", 1)
+        channel = Client(__import__('ast').literal_eval(address), authkey=bytes.fromhex(key))
+    diagnostic_lock = threading.Lock()
+    def diagnostic(message):
+        if message[0] == "diagnostic":
+            said.append(message[1])
+        if channel is not None:
+            try:
+                with diagnostic_lock:
+                    channel.send(message)
+            except (EOFError, OSError):
+                pass  # the waiting command may have been stopped; recording continues
+    state = State(rundir, diagnostic=diagnostic)
     started = time.time()
     from .machine import process_identity
 
     identity = process_identity(os.getpid())
     state.update(state="starting", pid=os.getpid(), pid_start=identity[0] if identity else None,
                  started_at=spec["started"], run=os.path.basename(rundir))
-    said: list[str] = []
     pumps: list[threading.Thread] = []
     holder: dict = {}
 
@@ -185,7 +232,7 @@ def supervise(rundir: str) -> int:
         listener = Listener(authkey=key)
         threading.Thread(target=_control, args=(listener, process), daemon=True).start()
         for name, stream in (("stdout.log", process.stdout), ("stderr.log", process.stderr)):
-            thread = threading.Thread(target=_pump, args=(stream, os.path.join(rundir, name)), daemon=True)
+            thread = threading.Thread(target=_pump, args=(stream, os.path.join(rundir, name), diagnostic), daemon=True)
             thread.start()
             pumps.append(thread)
         try:
@@ -231,11 +278,16 @@ def supervise(rundir: str) -> int:
         said.extend(f"LDR fixed: {fix}" for fix in fixed.fixes)
     except Exception as exc:
         said.append(f"LDR could not clean dead runs: {type(exc).__name__}: {exc}")
-    state.update(
-        state="finished", exit_code=code, message="\n".join(said) or None, ended_at=time.time(),
-        store_run_id=run_id, child_ended_at=child_ended_at, pruned_at=time.time(),
-        program_cpu=program_cpu,
-    )
+    try:
+        state.update(
+            state="finished", exit_code=code, message="\n".join(said) or None, ended_at=time.time(),
+            store_run_id=run_id, child_ended_at=child_ended_at, pruned_at=time.time(),
+            program_cpu=program_cpu,
+        )
+    except OSError:
+        # State.update already sent the actual write error out of band.
+        state.fields["message"] = "\n".join(said) or None
+        diagnostic(("status", dict(state.fields)))
     return code
 
 

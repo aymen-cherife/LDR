@@ -308,3 +308,9 @@ where they stopped. Those recordings remain eligible as the previous run:
 the committed prefix is compared, and unavailable calls are labelled
 **not compared (previous run died at ADDRESS)**. Normal `keep_runs` retention
 removes them later, like other recordings.
+
+Supervisor log/state write failures also go directly to the waiting command
+over an authenticated memory-only channel. If a program-output log cannot
+be written, its unwritten bytes are forwarded to that command after the
+persisted prefix, with the failed path and OS error disclosed. A failed
+final state-file write does not replace the program's exit code.
