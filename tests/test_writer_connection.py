@@ -10,7 +10,7 @@ from ldr import sqlite_store
 
 
 def invocation():
-    return {'runner': 'run', 'target': 'app.py', 'args': [], 'signature_version': 2}
+    return {'runner': 'run', 'target': 'app.py', 'args': [], 'signature_version': sqlite_store.SIGNATURE_VERSION}
 
 
 def start(tmp_path):
