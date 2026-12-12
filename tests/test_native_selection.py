@@ -112,14 +112,15 @@ def test_python_fallback_can_fingerprint_another_value(monkeypatch):
     engine,reason=bridge.select_reader(native())
     assert engine is not None,reason
     monkeypatch.setattr(fp,'_native_reader',engine)
-    class Key:
-        @property
-        def __class__(self):
-            self.nested=fp._fingerprint_details([1],fp.DEFAULT_BUDGET,True)[0]
-            return Key
-    key=Key()
-    assert fp._fingerprint_details({key:1},fp.DEFAULT_BUDGET,True)[0] not in fp.STATUSES
-    assert key.nested==expected
+    import decimal
+    nested=[]
+    original=bridge.Fallback.start
+    def reenter(self,value,*args):
+        nested.append(fp._fingerprint_details([1],fp.DEFAULT_BUDGET,True)[0])
+        return original(self,value,*args)
+    monkeypatch.setattr(bridge.Fallback,'start',reenter)
+    assert fp._fingerprint_details(decimal.Decimal('1.25'),fp.DEFAULT_BUDGET,True)[0] not in fp.STATUSES
+    assert nested==[expected]
 
 
 def test_self_check_panic_disables_native(monkeypatch):
