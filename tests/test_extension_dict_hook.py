@@ -1,65 +1,45 @@
 """A C getset descriptor is not proof that reading it cannot call Python."""
-import importlib.util
-from pathlib import Path
-import shutil
-import sys
-import sysconfig
 import pytest
-from ldr import processes
-from ldr import fingerprint as fp
 from test_walk_no_user_code import encode
 
 
 @pytest.fixture(scope='module')
-def extension(tmp_path_factory):
-    if sys.platform!='linux':
-        pytest.skip('C getset callback reproduction uses the Linux compiler/linker')
-    compiler=shutil.which('cc')
-    assert compiler,'cc is required to reproduce an extension getset callback'
-    root=tmp_path_factory.mktemp('extension-dict-hook')
-    source=root/'hook.c'
-    source.write_text(r'''
-#include <Python.h>
-typedef struct { PyObject_HEAD PyObject *callback; } Box;
-static PyObject *dictionary(PyObject *obj, void *unused) {
- return PyObject_CallNoArgs(((Box *)obj)->callback);
-}
-static void release(PyObject *obj) {
- PyTypeObject *kind=Py_TYPE(obj);
- Py_XDECREF(((Box *)obj)->callback);
- kind->tp_free(obj); Py_DECREF(kind);
-}
-static PyGetSetDef getters[]={{"__dict__",dictionary,NULL,NULL,NULL},{NULL}};
-static PyType_Slot slots[]={{Py_tp_getset,getters},{Py_tp_dealloc,release},{0,NULL}};
-static PyType_Spec spec={"c2_hook.Box",sizeof(Box),0,Py_TPFLAGS_DEFAULT,slots};
-static PyObject *make(PyObject *module,PyObject *callback) {
- PyObject *kind=PyObject_GetAttrString(module,"Box");
- if (!kind) return NULL;
- Box *obj=(Box *)((PyTypeObject *)kind)->tp_alloc((PyTypeObject *)kind,0);
- Py_DECREF(kind);
- if (!obj) return NULL;
- obj->callback=Py_NewRef(callback); return (PyObject *)obj;
-}
-static PyMethodDef methods[]={{"make",make,METH_O,NULL},{NULL}};
-static PyModuleDef module={PyModuleDef_HEAD_INIT,"c2_hook",NULL,-1,methods};
-PyMODINIT_FUNC PyInit_c2_hook(void) {
- PyObject *m=PyModule_Create(&module); if(!m)return NULL;
- PyObject *kind=PyType_FromSpec(&spec); if(!kind){Py_DECREF(m);return NULL;}
- if(PyModule_AddObject(m,"Box",kind)<0){Py_DECREF(kind);Py_DECREF(m);return NULL;}return m;
-}
-''')
-    output=root/('c2_hook'+sysconfig.get_config_var('EXT_SUFFIX'))
-    processes.run([compiler,'-shared','-fPIC','-I'+sysconfig.get_path('include'),str(source),'-o',str(output)],check=True,capture_output=True)
-    spec=importlib.util.spec_from_file_location('c2_hook',output)
-    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-    return module
-
+def extension():
+    import ctypes
+    import types
+    class Slot(ctypes.Structure):
+        _fields_=[('slot',ctypes.c_int),('value',ctypes.c_void_p)]
+    class Spec(ctypes.Structure):
+        _fields_=[('name',ctypes.c_char_p),('size',ctypes.c_int),('itemsize',ctypes.c_int),('flags',ctypes.c_uint),('slots',ctypes.POINTER(Slot))]
+    class GetSet(ctypes.Structure):
+        _fields_=[('name',ctypes.c_char_p),('get',ctypes.c_void_p),('set',ctypes.c_void_p),('doc',ctypes.c_char_p),('closure',ctypes.c_void_p)]
+    from_spec=ctypes.PYFUNCTYPE(ctypes.py_object,ctypes.POINTER(Spec))(('PyType_FromSpec',ctypes.pythonapi))
+    incref=ctypes.PYFUNCTYPE(None,ctypes.py_object)(('Py_IncRef',ctypes.pythonapi))
+    retained=[]
+    def make(callback):
+        @ctypes.PYFUNCTYPE(ctypes.c_void_p,ctypes.py_object,ctypes.c_void_p)
+        def getter(value,closure):
+            result=callback();incref(ctypes.py_object(result));return id(result)
+        entries=(GetSet*2)(GetSet(b'__dict__',ctypes.cast(getter,ctypes.c_void_p),None,None,None),GetSet())
+        # Py_tp_getset=73 and Py_tp_new=65 are the stable CPython slot IDs.
+        slots=(Slot*3)(Slot(73,ctypes.cast(entries,ctypes.c_void_p)),Slot(65,ctypes.cast(ctypes.pythonapi.PyType_GenericNew,ctypes.c_void_p)),Slot())
+        spec=Spec(b'c2_hook.Box',0,0,0,slots)
+        kind=from_spec(ctypes.byref(spec))
+        retained.append((getter,entries,slots,spec,kind))
+        return kind()
+    return types.SimpleNamespace(make=make,retained=retained)
 
 @pytest.mark.parametrize('native',[False,True])
 def test_c_dict_getter_never_calls_the_program(extension,native):
     calls=[]
     def callback(): calls.append('ran');return {'synthetic state':17}
     value=extension.make(callback)
+    import types
+    descriptor=type(value).__dict__['__dict__']
+    assert type(descriptor) is types.GetSetDescriptorType
+    assert descriptor.__get__(value)=={'synthetic state':17}
+    assert calls==['ran']
+    calls.clear()
     result=encode(value,native)
     assert calls==[]
     assert result['visited']==1

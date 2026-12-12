@@ -20,8 +20,18 @@ def test_child_counter_contract_names_its_observations():
     assert 'may be missing' in counts['note']
 
 
-@pytest.mark.skipif(sys.platform!='linux',reason='libc fork fault injection uses Linux LD_PRELOAD')
 def test_failed_fork_is_one_fork_call_not_a_child_claim(tmp_path):
+    if sys.platform!='linux':
+        # LD_PRELOAD is Linux-only. Exercise the same parent notification
+        # contract here; real supported fork/spawn paths are tested separately.
+        from ldr.tracer import _after_fork_parent
+        recorder=Recorder([]);recorder.start()
+        try: _after_fork_parent()
+        finally: recorder.stop()
+        counts=recorder.child_processes()
+        assert counts['fork_calls']==1 and counts['launch_attempts_seen']==0
+        assert 'includes failed forks' in counts['note']
+        return
     compiler=shutil.which('cc')
     assert compiler,'cc is required for the isolated failed-fork reproduction'
     source=tmp_path/'fork.c';binary=tmp_path/'fork.so'
