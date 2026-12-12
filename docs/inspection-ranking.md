@@ -232,3 +232,9 @@ Non-exact-string namespace keys make that layout partial; known readable
 physical fields remain present. Metadata strings use their builtin payload,
 and native implementation classes carry their actual `ldr._native` module
 identity so they are covered by the LDR named-leaf rule.
+
+At completed-run or supervisor-exit handoff, the waiter drains the diagnostic
+channel to EOF. A momentarily empty socket poll is not proof that the final
+status has arrived, particularly on Windows. The supervisor explicitly
+closes that channel after sending its last status. This adds no deadline or
+fixed delay and preserves the program exit code when its state file failed.

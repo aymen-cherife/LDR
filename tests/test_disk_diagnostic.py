@@ -60,3 +60,28 @@ if sys.orig_argv[1:4]==['-m','ldr.supervisor','--run']:
     assert result.stdout.count('unwritten program output')==1
     assert 'No space left on device' in result.stderr
     assert ('stdout.log' if kind=='log' else 'state.json') in result.stderr
+
+
+def test_waiter_drains_final_status_to_eof_after_supervisor_is_gone(tmp_path,monkeypatch):
+    """Winsock delivery can trail the process-exit observation; poll is not EOF."""
+    import json
+    from types import SimpleNamespace
+    from ldr import waiter,machine,processes
+    messages=iter([('status',{'state':'finished','exit_code':7})])
+    class LateConnection:
+        def poll(self): return False
+        def recv(self):
+            try:return next(messages)
+            except StopIteration:raise EOFError
+        def close(self):pass
+    diagnostics=object.__new__(waiter._Diagnostics)
+    diagnostics.connection=LateConnection()
+    diagnostics.listener=SimpleNamespace(close=lambda:None)
+    diagnostics.token='test only'
+    monkeypatch.setattr(waiter,'_Diagnostics',lambda:diagnostics)
+    monkeypatch.setattr(waiter,'spawn_detached',lambda *args:processes.subprocess.CompletedProcess([],0,b'{"pid":123}',b''))
+    monkeypatch.setattr(waiter,'read_state',lambda *args:{'state':'running','pid':123})
+    monkeypatch.setattr(waiter,'_supervisor_alive',lambda *args:False)
+    monkeypatch.setattr(machine,'Background',lambda *args:SimpleNamespace(printed=False,ready=lambda:False,print_once=lambda *args:None,finish=lambda *args:None))
+    monkeypatch.chdir(tmp_path)
+    assert waiter.run(['run','app.py'],str(tmp_path))==7

@@ -66,7 +66,7 @@ class _Diagnostics:
         self.connection = None
         self.token = f"{self.listener.address}|{self.key.hex()}"
 
-    def drain(self, out, err, state):
+    def drain(self, out, err, state, *, final=False):
         import select
         if self.connection is None:
             socket = self.listener._listener._socket
@@ -74,7 +74,7 @@ class _Diagnostics:
                 return
             self.connection = self.listener.accept()
         try:
-            while self.connection.poll():
+            while final or self.connection.poll():
                 message = self.connection.recv()
                 if message[0] == "diagnostic":
                     print(message[1], file=sys.stderr, flush=True)
@@ -179,6 +179,7 @@ def run(argv: list[str], project_root: str) -> int:
             if check.ready() and not check.printed and state.get("first_call_s") is not None:
                 check.print_once(state)
             if state.get("state") == "finished":
+                diagnostics.drain(out, err, state, final=True)
                 if state.get("dead"):
                     print(f"LDR: the supervisor of run {run_id} is gone without a result (see {rundir})", file=sys.stderr)
                 break
@@ -186,7 +187,7 @@ def run(argv: list[str], project_root: str) -> int:
                 state = read_state(rundir) or state  # the last word, in case it was written as it exited
                 out.drain()
                 err.drain()
-                diagnostics.drain(out, err, state)
+                diagnostics.drain(out, err, state, final=True)
                 if state.get("state") == "finished":
                     if state.get("dead"):
                         print(f"LDR: the supervisor of run {run_id} is gone without a result (see {rundir})", file=sys.stderr)

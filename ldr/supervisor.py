@@ -288,6 +288,8 @@ def supervise(rundir: str) -> int:
         # State.update already sent the actual write error out of band.
         state.fields["message"] = "\n".join(said) or None
         diagnostic(("status", dict(state.fields)))
+    if channel is not None:
+        channel.close()  # EOF, not a momentary empty poll, ends diagnostic delivery
     return code
 
 
