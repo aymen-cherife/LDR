@@ -325,3 +325,8 @@ publication do not change which stored run is n-1.
 normalization occurrences during signature work, not distinct paths or
 changed evidence. It varies between runs of the same program; the result
 labels it explicitly without hiding the measured value.
+
+Signature reads also bypass C extension virtual `__dict__` getters: a C
+getset descriptor can execute Python. Physical dictionary state is read
+directly; an unreadable virtual region is disclosed by partial comparison,
+with readable fields retained.

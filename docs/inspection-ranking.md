@@ -220,3 +220,9 @@ one behind another.
 run-dependent work counter: it counts normalization occurrences in signature
 work, not distinct paths or evidence changes, and varies between runs of the
 same program. The numeric counter and the normalization policy are unchanged.
+
+The v3 signature reader distinguishes physical dictionaries from extension
+virtual `__dict__` getters. It does not invoke the latter, retains other
+readable fields and marks the comparison partial. This safety rule is for
+the signature walk; the legacy detail/preview reader's descriptor policy
+has not been changed in this batch.

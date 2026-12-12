@@ -529,7 +529,7 @@ class _Walk:
 
     def _object(self, value: Any, out: hashlib.blake2b):
         unset = object()
-        reading = read(value, include_unset=True, unset_marker=unset)
+        reading = read(value, include_unset=True, unset_marker=unset, safe_dict=True)
         if reading is None:
             if not self.partial_ok:
                 raise _Stop(UNSUPPORTED)
@@ -537,6 +537,10 @@ class _Walk:
             self.partial = True
             self._text(b"?", type_identity(type(value)).encode("utf-8", "surrogatepass"), out)
             return
+        if reading.incomplete:
+            if not self.partial_ok:
+                raise _Stop(UNSUPPORTED)
+            self.partial = True
         marker = id(value)
         if marker in self.active:
             out.update(b"@" + _u64(len(self.active) - self.active[marker]))
@@ -560,6 +564,8 @@ class _Walk:
                 else:
                     out.update(b"v")
                     yield item, out
+            if reading.incomplete:
+                out.update(b"q")  # physical state read; virtual __dict__ is unreadable
         finally:
             del self.active[marker]
 
@@ -676,9 +682,11 @@ def _sketch(value: Any) -> str:
         parts.append(f"len={len(value)}")
         parts += sorted(_shallow(item) for item in value)[:64]
     else:
-        reading = read(value)
+        reading = read(value, safe_dict=True)
         if reading is not None:
             parts.append(f"fields={len(reading.fields)}")
+            if reading.incomplete:
+                parts.append("virtual __dict__ unreadable")
             for name, item in reading.fields[:64]:
                 if name is not None and is_secret_name(name):
                     raise _Stop(REDACTED)

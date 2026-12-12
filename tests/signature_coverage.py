@@ -2,6 +2,7 @@
 import abc
 import datetime as dt
 import zoneinfo
+import ctypes
 import decimal
 import functools
 import hashlib
@@ -34,12 +35,19 @@ def identity(cls):
     return type.__getattribute__(cls, '__module__') + '.' + type.__getattribute__(cls, '__qualname__')
 
 
+class FieldList(list):
+    incomplete = False
+
+_GENERIC_DICT = ctypes.PYFUNCTYPE(ctypes.py_object,ctypes.py_object,ctypes.c_void_p)(
+    ('PyObject_GenericGetDict',ctypes.pythonapi))
+
+
 def fields(value):
     """Enumerate instance content from CPython descriptors, independently of structure.read."""
     cls = type(value)
     owners = type.__getattribute__(cls, '__mro__')
     namespaces = [type.__getattribute__(owner, '__dict__') for owner in owners]
-    result = []
+    result = FieldList()
     base = next((b for b in (dict, list, tuple, set, frozenset) if b in owners), None)
     if base:
         if base is dict:
@@ -87,8 +95,9 @@ def fields(value):
         if type(descriptor) is types.GetSetDescriptorType:
             has_state = True
             try:
-                state = descriptor.__get__(value)
+                state = _GENERIC_DICT(ctypes.py_object(value),None)
             except (AttributeError, TypeError):
+                result.incomplete = True
                 continue
             if type(state) is dict:
                 has_state = True
@@ -264,7 +273,7 @@ def oracle(value, root, children, partial=False):
                     state=fields(value)
                     for name,reason in omitted_positions(value):
                         nested.append(('mark',reason,(path,'slot',name),target))
-                    if state is None:
+                    if state is None or (state.incomplete and not partial):
                         data=text(b'?',identity(kind).encode('utf8','surrogatepass')) if partial else b''
                         status='left-out:unsupported'
                     else:
@@ -273,6 +282,8 @@ def oracle(value, root, children, partial=False):
                             nested.append(('bytes',b'p' if name is None else text(b'n',name.encode('utf8','surrogatepass')),(path,'key',name if name is not None else index),target))
                             if item is not UNSET: nested.append(('bytes',b'v',(path,'presence',index),target))
                             nested.append(('node',item,(path,position_kind,name if name is not None else index),target))
+                        if state.incomplete:
+                            nested.append(('bytes',b'q',(path,'left-out','virtual-dictionary'),target))
         target.position(path,data,status)
         tasks.extend(reversed(nested))
     return count

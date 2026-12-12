@@ -62,3 +62,15 @@ standard timezone implementations have no program override dispatch.
 Even an exact standard timezone may hold a timedelta subclass. Offset days,
 seconds and microseconds are read through timedelta's own member descriptors,
 not through that subclass's properties.
+
+Signature object reads use `PyObject_GenericGetDict` for physical dictionary
+storage, rather than invoking an extension's arbitrary `__dict__` getset.
+A C getset can call Python; its type alone is not a safety proof. The ctypes
+C-API argument is explicitly wrapped so ctypes cannot consult a program
+object's `__class__` during conversion. If an advertised virtual dictionary
+has no readable physical storage, the object retains its readable fields
+and writes trailing `q` after them, with partial status (`+`). Strict reads
+return unsupported. This unreadable region is not called, guessed or
+represented as complete empty state. Sketches include that unreadability.
+This is part of the same format-v3 bump; it changes signature reading, not
+the existing detail/preview reader's virtual-descriptor policy.

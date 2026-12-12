@@ -13,7 +13,7 @@ def encode(value, native):
     out = hashlib.blake2b(digest_size=16)
     walk = fp._Walk(fp.DEFAULT_BUDGET, True)
     walk.encode(value, out)
-    return {'digest':out.hexdigest(), 'visited':walk.visited, 'status':'complete'}
+    return {'digest':out.hexdigest(), 'visited':walk.visited, 'status':'complete', 'partial':walk.partial}
 
 
 @pytest.mark.parametrize('native', [False, True])

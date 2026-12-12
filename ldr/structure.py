@@ -33,6 +33,7 @@ class Reading(NamedTuple):
     # (name, value) pairs. ``name`` is None for positional content, such as the
     # items of a list subclass.
     fields: list[tuple[str | None, Any]]
+    incomplete: bool = False
 
 
 def _safe(call, *args, default=""):
@@ -170,10 +171,20 @@ def _layout(cls):
     return _discover(cls, mro, names), tuple(map(_TYPE_DICT, mro))
 
 
-def _read_dict(value, reader, namespaces):
+# A public C API reads physical storage without dispatching a getset supplied
+# by an extension. Own the ctypes callable; do not mutate ctypes.pythonapi's
+# shared function object or rely on a CPython object-header layout.
+import ctypes as _ctypes
+_GENERIC_DICT = _ctypes.PYFUNCTYPE(_ctypes.py_object, _ctypes.py_object, _ctypes.c_void_p)(
+    ("PyObject_GenericGetDict", _ctypes.pythonapi))
+
+
+def _read_dict(value, reader, namespaces, safe=False):
     if reader.dictionary is None:
         return None
     try:
+        if safe:
+            return _GENERIC_DICT(_ctypes.py_object(value), None)
         descriptor = namespaces[reader.dictionary]["__dict__"]
         if type(descriptor) is types.GetSetDescriptorType:
             state = descriptor.__get__(value)
@@ -204,7 +215,7 @@ def _builtin_content(value: Any, base: type) -> list[tuple[str | None, Any]]:
     return [(None, item) for item in tuple(iterator(value))]
 
 
-def read(value: Any, *, include_unset: bool = False, unset_marker: Any = UNSET, extra_slots: set[int] | None = None) -> Reading | None:
+def read(value: Any, *, include_unset: bool = False, unset_marker: Any = UNSET, extra_slots: set[int] | None = None, safe_dict: bool = False) -> Reading | None:
     """Structural reading of a non-builtin instance, or None if unreadable."""
     cls = type(value)
     try:
@@ -262,12 +273,13 @@ def read(value: Any, *, include_unset: bool = False, unset_marker: Any = UNSET, 
                             continue
         if replaced:
             _discover(cls, _TYPE_MRO(cls), _names(cls))
-        state = _read_dict(value, reader, namespaces)
+        state = _read_dict(value, reader, namespaces, safe=safe_dict)
+        incomplete = safe_dict and reader.dictionary is not None and state is None
         if state is not None:
             fields.extend((key, item) for key, item in tuple(state.items()) if type(key) is str)
 
         if state is None and not reader.has_state and all(index in added_slots for index in range(len(fields))):
             return None
-        return Reading(reader.names[0], reader.identity, fields)
+        return Reading(reader.names[0], reader.identity, fields, incomplete)
     except Exception:
         return None
