@@ -32,7 +32,12 @@ def text(tag, value):
 
 
 def identity(cls):
-    return type.__getattribute__(cls, '__module__') + '.' + type.__getattribute__(cls, '__qualname__')
+    namespace=type.__dict__['__dict__'].__get__(cls)
+    module=next((value for key,value in namespace.items() if type(key) is str and key=='__module__'),None)
+    if module is None and all(type(key) is str for key in namespace):
+        module=type.__dict__['__module__'].__get__(cls)
+    module=str.__str__(module) if any(owner is str for owner in type.__dict__['__mro__'].__get__(type(module))) else ''
+    return module + '.' + str.__str__(type.__dict__['__qualname__'].__get__(cls))
 
 
 class FieldList(list):
@@ -46,9 +51,11 @@ def fields(value):
     """Enumerate instance content from CPython descriptors, independently of structure.read."""
     cls = type(value)
     owners = type.__getattribute__(cls, '__mro__')
-    namespaces = [type.__getattribute__(owner, '__dict__') for owner in owners]
+    originals=[type.__dict__['__dict__'].__get__(owner) for owner in owners]
+    namespaces=[{key:value for key,value in ns.items() if type(key) is str} for ns in originals]
     result = FieldList()
-    base = next((b for b in (dict, list, tuple, set, frozenset) if b in owners), None)
+    result.incomplete=any(any(type(key) is not str for key in ns) for ns in originals)
+    base = next((b for b in (dict, list, tuple, set, frozenset) if any(b is owner for owner in owners)), None)
     if base:
         if base is dict:
             for key, item in dict.items(value):
@@ -58,7 +65,7 @@ def fields(value):
             iterator = {list:list.__iter__, tuple:tuple.__iter__, set:set.__iter__, frozenset:frozenset.__iter__}[base]
             for index, item in enumerate(iterator(value)):
                 result.append((names[index] if names else None, item, 'item'))
-    if BaseException in owners:
+    if any(owner is BaseException for owner in owners):
         result.append(('args', BaseException.__dict__['args'].__get__(value), 'field'))
     has_state = len(owners) == 1
     for owner, ns in reversed(list(zip(owners, namespaces))):
@@ -66,22 +73,22 @@ def fields(value):
         has_state |= '__slots__' in ns
         if type(slots) is str:
             slots = (slots,)
-        if not isinstance(slots, (tuple, list)):
+        if type(slots) is not tuple and type(slots) is not list:
             slots = ()
         declared = {}
         for name in slots:
             if type(name) is not str or name in ('__weakref__', '__dict__'):
                 continue
-            stored = '_' + owner.__name__.lstrip('_') + name if name.startswith('__') and not name.endswith('__') else name
+            stored = '_' + type.__dict__['__name__'].__get__(owner).lstrip('_') + name if name.startswith('__') and not name.endswith('__') else name
             declared[stored] = name
-        python_slots = type not in owners and bool(type.__getattribute__(owner, '__flags__') & 512) and '__slots__' in ns
+        python_slots = not any(base is type for base in owners) and bool(type.__getattribute__(owner, '__flags__') & 512) and '__slots__' in ns
         candidates = ns.items() if python_slots else ((stored, ns.get(stored)) for stored in declared)
         for stored, descriptor in candidates:
             if stored in ('__dict__', '__weakref__') or type(descriptor) is not types.MemberDescriptorType:
                 continue
             if python_slots and descriptor.__objclass__ is not owner:
                 continue
-            prefix = '_' + owner.__name__.lstrip('_') + '__'
+            prefix = '_' + type.__dict__['__name__'].__get__(owner).lstrip('_') + '__'
             name = declared.get(stored, '__' + stored[len(prefix):] if stored.startswith(prefix) and not stored.endswith('__') else stored)
             try:
                 item = descriptor.__get__(value)
@@ -109,16 +116,16 @@ def fields(value):
 def omitted_positions(value):
     """Name excluded declared slots without invoking their descriptors."""
     for owner in type.__getattribute__(type(value), '__mro__'):
-        ns = type.__getattribute__(owner, '__dict__')
+        ns = {key:item for key,item in type.__dict__['__dict__'].__get__(owner).items() if type(key) is str}
         slots = ns.get('__slots__', ())
         if type(slots) is str:
             slots = (slots,)
-        if type(slots) not in (tuple, list):
+        if type(slots) is not tuple and type(slots) is not list:
             continue
         for name in slots:
             if type(name) is not str:
                 continue
-            stored = '_' + owner.__name__.lstrip('_') + name if name.startswith('__') and not name.endswith('__') else name
+            stored = '_' + type.__dict__['__name__'].__get__(owner).lstrip('_') + name if name.startswith('__') and not name.endswith('__') else name
             if name in ('__dict__', '__weakref__'):
                 yield name, 'left-out:layout-declaration'
             elif type(ns.get(stored)) is not types.MemberDescriptorType:
@@ -183,7 +190,7 @@ def oracle(value, root, children, partial=False):
         status = 'encoded'
         nested = []
         namespace = types.ModuleType.__dict__['__dict__'].__get__(value) if kind is types.ModuleType else None
-        module = namespace.get('__name__') if namespace is not None else type.__dict__['__module__'].__get__(kind)
+        module = namespace.get('__name__') if namespace is not None else identity(kind).rsplit('.',1)[0]
         internal = type(module) is str and (module == 'ldr' or module.startswith('ldr.'))
         if internal:
             name = module if namespace is not None else type.__dict__['__qualname__'].__get__(kind)
@@ -208,8 +215,8 @@ def oracle(value, root, children, partial=False):
         elif any(owner is type for owner in type.__dict__['__mro__'].__get__(kind)): data=text(b'C',identity(value).encode())
         elif kind is types.FunctionType or kind is types.BuiltinFunctionType:
             module=value.__module__
-            if type(module) is str or module is None:
-                data=text(b'Y',(('None' if module is None else module)+'.'+value.__qualname__).encode('utf8','surrogatepass'))
+            if module is None or any(owner is str for owner in type.__dict__['__mro__'].__get__(type(module))):
+                data=text(b'Y',(('None' if module is None else str.__str__(module))+'.'+str.__str__(value.__qualname__)).encode('utf8','surrogatepass'))
             else:
                 data=b'y'
                 nested=[('node',module,(path,'field','module'),target),('bytes',text(b'n',value.__qualname__.encode('utf8','surrogatepass')),(path,'field','qualname'),target)]

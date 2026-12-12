@@ -86,3 +86,53 @@ def test_exact_timezone_with_subclassed_offset_does_not_call_properties(native):
     expected=encode(dt.datetime(2026,1,1,tzinfo=dt.timezone(dt.timedelta(hours=2))),native)
     assert actual['digest']==expected['digest']
     assert actual['status']==expected['status']=='complete'
+
+
+@pytest.mark.parametrize('native',[False,True])
+@pytest.mark.parametrize('collision',['__slots__','__module__','__dict__'])
+def test_class_namespace_keys_cannot_run_comparison_hooks(native,collision):
+    calls=[]
+    class Key(str):
+        def __hash__(self): return hash(collision)
+        def __eq__(self,other): calls.append('namespace comparison');return str.__eq__(self,other)
+    kind=type('Namespace',(),{Key('extra metadata'):17})
+    value=kind();value.field=1
+    calls.clear()
+    before=encode(value,native)
+    assert calls==[]
+    value.field=2
+    assert encode(value,native)['digest']!=before['digest']
+    assert calls==[]
+    assert before['partial']
+    from signature_coverage import check
+    assert check(value)['missing']==0
+    assert calls==[]
+
+
+@pytest.mark.parametrize('native',[False,True])
+def test_internal_qualname_string_subclass_never_runs_encode(native):
+    calls=[]
+    class Text(str):
+        def encode(self,*args,**kwargs):calls.append('encode');return str.encode(self,*args,**kwargs)
+        def __str__(self):calls.append('str');return str.__str__(self)
+        def __format__(self,spec):calls.append('format');return str.__format__(self,spec)
+    kind=type('Internal',(),{})
+    kind.__module__='ldr.audit'
+    kind.__qualname__=Text('Internal')
+    value=kind();value.field=1
+    calls.clear();result=encode(value,native)
+    assert calls==[]
+    assert result['visited']==1 and not result['partial']
+
+
+@pytest.mark.parametrize('native',[False,True])
+def test_internal_module_string_subclass_retains_its_payload(native):
+    class Text(str): pass
+    kind=type('Internal',(),{})
+    kind.__module__=Text('ldr.audit')
+    value=kind();value.field=1
+    before=encode(value,native)
+    value.field=2
+    after=encode(value,native)
+    assert before['visited']==after['visited']==1
+    assert before['digest']==after['digest']

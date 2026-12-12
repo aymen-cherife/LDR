@@ -38,3 +38,17 @@ def test_package_prefix_does_not_hide_user_objects(native):
     before=encode(value,native)
     value.field=2
     assert encode(value,native)['digest']!=before['digest']
+
+
+def test_real_native_objects_have_their_package_identity():
+    from test_native_v2 import reader
+    engine=reader();engine.refresh()
+    assert type(engine.core).__module__=='ldr._native'
+    expected=fp._Walk(fp.DEFAULT_BUDGET,True)
+    import hashlib
+    output=hashlib.blake2b(digest_size=16)
+    expected.encode(engine.core,output)
+    assert expected.visited==1 and not expected.partial
+    actual=engine.walk(engine.core)
+    assert actual['visited']==1 and not actual['partial']
+    assert actual['digest']==output.hexdigest()

@@ -226,3 +226,9 @@ virtual `__dict__` getters. It does not invoke the latter, retains other
 readable fields and marks the comparison partial. This safety rule is for
 the signature walk; the legacy detail/preview reader's descriptor policy
 has not been changed in this batch.
+
+Signature layout metadata never compares arbitrary class-dictionary keys.
+Non-exact-string namespace keys make that layout partial; known readable
+physical fields remain present. Metadata strings use their builtin payload,
+and native implementation classes carry their actual `ldr._native` module
+identity so they are covered by the LDR named-leaf rule.

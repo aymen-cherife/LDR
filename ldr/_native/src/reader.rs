@@ -87,7 +87,7 @@ fn digest(data: &[u8]) -> [u8; 16] {
     hash.finalize_variable(&mut out).unwrap();
     out
 }
-#[pyclass(unsendable)]
+#[pyclass(unsendable, module = "ldr._native")]
 pub struct ReaderCore {
     policy: Policy,
     fallback: Py<PyAny>,
@@ -471,7 +471,9 @@ impl ReaderCore {
                             // Read the class's own namespace, bypassing its metaclass.
                             immutable = false;
                             let ns = Bound::<PyAny>::from_owned_ptr(py, ffi::PyType_GetDict(obj.cast()));
-                            let module = ffi::PyDict_GetItemString(ns.as_ptr(), c"__module__".as_ptr());
+                            let module = if layout::exact_names(ns.as_ptr()) {
+                                ffi::PyDict_GetItemString(ns.as_ptr(), c"__module__".as_ptr())
+                            } else { std::ptr::null_mut() };
                             if !module.is_null() && ffi::Py_TYPE(module) == std::ptr::addr_of_mut!(ffi::PyUnicode_Type) {
                                 let module = Bound::from_borrowed_ptr(py, module);
                                 let mut identity = unicode::payload(py, &module)?.into_owned();

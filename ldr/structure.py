@@ -41,7 +41,34 @@ def _safe(call, *args, default=""):
         result = call(*args)
     except Exception:
         return default
-    return result if type(result) is str else default
+    if type(result) is str:
+        return result
+    return str.__str__(result) if any(owner is str for owner in _TYPE_MRO(type(result))) else default
+
+
+class _UnsafeNamespace(dict):
+    """Exact-string metadata only; other keys make resolution untrusted."""
+
+
+def _namespace(cls):
+    namespace = _TYPE_DICT(cls)
+    if all(type(name) is str for name in namespace):
+        return namespace
+    # A mapping lookup can invoke a stored key's equality even when the lookup
+    # key is an exact string. Iteration itself does not hash or compare keys.
+    return _UnsafeNamespace((name,value) for name,value in namespace.items() if type(name) is str)
+
+
+def module_name(cls):
+    namespace = _namespace(cls)
+    value = namespace.get("__module__")
+    if type(value) is str:
+        return value
+    if any(owner is str for owner in _TYPE_MRO(type(value))):
+        return str.__str__(value)
+    if "__module__" not in namespace and type(namespace) is not _UnsafeNamespace:
+        return _safe(_TYPE_MODULE, cls)
+    return ""
 
 
 def type_label(cls: type) -> str:
@@ -49,7 +76,7 @@ def type_label(cls: type) -> str:
 
 
 def type_identity(cls: type) -> str:
-    return f"{_safe(_TYPE_MODULE, cls)}.{_safe(_TYPE_QUALNAME, cls, default=type_label(cls))}"
+    return f"{module_name(cls)}.{_safe(_TYPE_QUALNAME, cls, default=type_label(cls))}"
 
 
 class _Owner(NamedTuple):
@@ -99,7 +126,7 @@ def _slot_names(slots):
 
 def _names(cls):
     label = type_label(cls)
-    return label, _safe(_TYPE_MODULE, cls), _safe(_TYPE_QUALNAME, cls, default=label)
+    return label, module_name(cls), _safe(_TYPE_QUALNAME, cls, default=label)
 
 
 def _named_fields(value):
@@ -119,7 +146,7 @@ def _discover(cls, mro, names):
     dictionary = None
     named_fields = None
     for index, klass in enumerate(mro):
-        namespace = _TYPE_DICT(klass)
+        namespace = _namespace(klass)
         slots = _slots(namespace.get("__slots__", _ABSENT))
         private_name = None
         members = []
@@ -156,7 +183,7 @@ def _layout(cls):
     if reader is not None and reader.names == names and len(reader.owners) == len(mro):
         namespaces = []
         for klass, owner in zip(mro, reader.owners):
-            namespace = _TYPE_DICT(klass)
+            namespace = _namespace(klass)
             slots = namespace.get("__slots__", _ABSENT)
             if (owner.owner() is not klass or
                     (slots is not owner.slots and _slots(slots) != owner.slots) or
@@ -168,7 +195,7 @@ def _layout(cls):
             namespaces.append(namespace)
         else:
             return reader, namespaces
-    return _discover(cls, mro, names), tuple(map(_TYPE_DICT, mro))
+    return _discover(cls, mro, names), tuple(map(_namespace, mro))
 
 
 # A public C API reads physical storage without dispatching a getset supplied
@@ -274,7 +301,8 @@ def read(value: Any, *, include_unset: bool = False, unset_marker: Any = UNSET, 
         if replaced:
             _discover(cls, _TYPE_MRO(cls), _names(cls))
         state = _read_dict(value, reader, namespaces, safe=safe_dict)
-        incomplete = safe_dict and reader.dictionary is not None and state is None
+        incomplete = safe_dict and ((reader.dictionary is not None and state is None)
+                                     or any(type(ns) is _UnsafeNamespace for ns in namespaces))
         if state is not None:
             fields.extend((key, item) for key, item in tuple(state.items()) if type(key) is str)
 

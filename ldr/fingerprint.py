@@ -30,7 +30,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from .redact import contains_secret, is_secret_name as _policy_secret_name, same_text_policy, text_policy
-from .structure import read, type_identity, type_label, _TYPE_MRO, _TYPE_MODULE, _TYPE_QUALNAME
+from .structure import read, type_identity, type_label, _TYPE_MRO, module_name, _TYPE_QUALNAME
 
 UNSUPPORTED = "unsupported"  # a type we do not read structurally (yet)
 UNKNOWN = "unknown"  # budget exhausted: we cannot say equal or different
@@ -59,10 +59,10 @@ def _internal_leaf(value):
     if kind is types.ModuleType:
         name = types.ModuleType.__dict__["__dict__"].__get__(value).get("__name__")
         return (b"V", name) if type(name) is str and (name == "ldr" or name.startswith("ldr.")) else None
-    module = _TYPE_MODULE(kind)
+    module = module_name(kind)
     if type(module) is str and (module == "ldr" or module.startswith("ldr.")):
         name = _TYPE_QUALNAME(kind)
-        return b"L", name
+        return b"L", str.__str__(name)
     return None
 
 
@@ -466,7 +466,7 @@ class _Walk:
             self._text(b"C", type_identity(value).encode(), out)
         elif kind is types.FunctionType or kind is types.BuiltinFunctionType:
             module = value.__module__
-            if type(module) is not str and module is not None:
+            if module is not None and not any(owner is str for owner in _TYPE_MRO(type(module))):
                 return False  # the callable path encodes this value structurally
             name = ("None" if module is None else str.__str__(module)) + "." + str.__str__(value.__qualname__)
             # A name, never a read: for a built-in bound method (``[].append``) that is the
@@ -691,7 +691,7 @@ def _sketch(value: Any) -> str:
                 if name is not None and is_secret_name(name):
                     raise _Stop(REDACTED)
                 parts.append(f"{name}:{_shallow(item)}")
-        elif any("__len__" in type.__dict__["__dict__"].__get__(owner) for owner in _TYPE_MRO(kind)):
+        elif any(any(type(key) is str and key == "__len__" for key in type.__dict__["__dict__"].__get__(owner)) for owner in _TYPE_MRO(kind)):
             parts.append("sized")
     digest = hashlib.blake2b("\x1f".join(parts).encode("utf-8", "surrogatepass"), digest_size=DIGEST_BYTES)
     token = digest.hexdigest() + SKETCH_MARK

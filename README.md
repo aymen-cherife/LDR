@@ -330,3 +330,7 @@ Signature reads also bypass C extension virtual `__dict__` getters: a C
 getset descriptor can execute Python. Physical dictionary state is read
 directly; an unreadable virtual region is disclosed by partial comparison,
 with readable fields retained.
+
+Class-namespace comparison hooks and string-subclass metadata methods are
+also bypassed during signature walks. An untrusted class-layout region is
+marked partial while its readable instance state remains captured.

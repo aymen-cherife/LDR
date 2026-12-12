@@ -74,3 +74,12 @@ return unsupported. This unreadable region is not called, guessed or
 represented as complete empty state. Sketches include that unreadability.
 This is part of the same format-v3 bump; it changes signature reading, not
 the existing detail/preview reader's virtual-descriptor policy.
+
+Class namespaces can also contain keys whose hashing/comparison is program
+code. Signature metadata lookups use exact-string keys without comparing
+those other keys; such a namespace makes the object layout partial (`q`),
+while its readable physical fields are retained. Native refuses the unsafe
+metadata-lookup path and delegates that node to the safe Python reader.
+String-subclass names are read from their builtin payload, never through
+custom formatting or encode methods. PyO3 classes identify their actual
+module as `ldr._native`, so their instances obey the same `L` leaf rule.

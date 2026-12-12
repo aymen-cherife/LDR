@@ -21,7 +21,7 @@ unsafe extern "C" fn changed(_: *mut ffi::PyObject) -> i32 {
     EPOCH.fetch_add(1, Ordering::Relaxed);
     0
 }
-#[pyclass]
+#[pyclass(module = "ldr._native")]
 struct Gone {
     address: usize,
 }
@@ -72,6 +72,15 @@ unsafe fn bytes(py: Python<'_>, p: *mut ffi::PyObject) -> PyResult<Vec<u8>> {
     let obj = Bound::from_borrowed_ptr(py, p);
     Ok(unicode::payload(py, &obj)?.into_owned())
 }
+pub unsafe fn exact_names(namespace: *mut ffi::PyObject) -> bool {
+    let mut position = 0;
+    let mut key = std::ptr::null_mut();
+    let mut value = std::ptr::null_mut();
+    while ffi::PyDict_Next(namespace, &mut position, &mut key, &mut value) != 0 {
+        if ffi::Py_TYPE(key) != std::ptr::addr_of_mut!(ffi::PyUnicode_Type) { return false; }
+    }
+    true
+}
 pub fn watcher_count() -> i32 {
     if WATCHER.load(Ordering::Relaxed) >= 0 {
         1
@@ -121,6 +130,12 @@ pub unsafe fn get<P: FnMut()>(
         drop(removed);
     }
     protect();
+    let hierarchy = (*kind).tp_mro;
+    for i in 0..ffi::PyTuple_Size(hierarchy) {
+        let owner = ffi::PyTuple_GetItem(hierarchy, i).cast();
+        let ns = Bound::<PyAny>::from_owned_ptr(py, ffi::PyType_GetDict(owner));
+        if !exact_names(ns.as_ptr()) { return Ok(None); }
+    }
     let own_ns = Bound::<PyAny>::from_owned_ptr(py, ffi::PyType_GetDict(kind));
     let module = ffi::PyDict_GetItemString(own_ns.as_ptr(), c"__module__".as_ptr());
     let internal = if !module.is_null() && ffi::Py_TYPE(module) == std::ptr::addr_of_mut!(ffi::PyUnicode_Type) {
