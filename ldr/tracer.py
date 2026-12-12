@@ -128,7 +128,9 @@ def python_version_message() -> str | None:
     )
 
 
-CHILD_PROCESS_NOTE = ("multiprocessing spawn children on Linux and macOS on Python "
+CHILD_PROCESS_NOTE = ("fork_calls includes failed forks; a failed fork raises in your program; "
+                      "launch_attempts_seen: an earlier audit hook can block a launch before LDR sees it; "
+                      "multiprocessing spawn children on Linux and macOS on Python "
                       "3.12/3.13 raise no audit event and may be missing")
 _launch_local = local()
 _launch_audit_installed = False
@@ -180,7 +182,7 @@ def _after_fork_parent():
     for recorder in list(_recorders):
         if recorder._active and not recorder._forked:
             with recorder._child_count_lock:
-                recorder._forked_children += 1
+                recorder._fork_calls += 1
 
 
 _generator_api = None
@@ -278,7 +280,7 @@ class Recorder:
     ):
         self._forked = _forked_process
         self._child_count_lock = Lock()
-        self._forked_children = 0
+        self._fork_calls = 0
         self._launch_attempts = 0
         self.scope = [os.path.realpath(p) for p in scope]
         self.project_root = os.path.realpath(project_root or os.getcwd())
@@ -825,8 +827,8 @@ class Recorder:
 
     def child_processes(self):
         with self._child_count_lock:
-            return {"forked_children": self._forked_children,
-                    "other_launch_attempts": self._launch_attempts if _launch_audit_error is None else None,
+            return {"fork_calls": self._fork_calls,
+                    "launch_attempts_seen": self._launch_attempts if _launch_audit_error is None else None,
                     "audit_error": _launch_audit_error, "note": CHILD_PROCESS_NOTE}
 
     def callback_failures(self):

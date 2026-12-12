@@ -1433,8 +1433,8 @@ def main(argv=None) -> int:
             if child_counts:
                 errors = [entry["audit_error"] for entry in child_counts if entry.get("audit_error")]
                 status["child_processes"] = {
-                    "forked_children": sum(entry["forked_children"] for entry in child_counts),
-                    "other_launch_attempts": (None if errors else sum(entry["other_launch_attempts"] for entry in child_counts)),
+                    "fork_calls": sum(entry["fork_calls"] for entry in child_counts),
+                    "launch_attempts_seen": (None if errors else sum(entry["launch_attempts_seen"] for entry in child_counts)),
                     "audit_error": "; ".join(errors) if errors else None,
                     "note": child_counts[0]["note"]}
 
@@ -1605,9 +1605,9 @@ def main(argv=None) -> int:
                 redaction_note += _reproducibility_line(repro)
         children = status.get("child_processes")
         if children:
-            attempts = children["other_launch_attempts"]
-            redaction_note += (f"{children['forked_children']} forked children, "
-                               f"{attempts if attempts is not None else 'unavailable'} other launch attempts: not recorded.\n"
+            attempts = children["launch_attempts_seen"]
+            redaction_note += (f"{children['fork_calls']} fork calls, "
+                               f"{attempts if attempts is not None else 'unavailable'} launch attempts seen: not recorded.\n"
                                f"{children['note']}.\n")
             if children["audit_error"]:
                 redaction_note += f"CHILD AUDIT: {children['audit_error']}.\n"

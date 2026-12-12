@@ -25,7 +25,7 @@ def test_child_disables_inherited_recorder_and_parent_keeps_it():
         assert os.waitstatus_to_exitcode(status) == 0
         assert result == b"0"
         assert recorder._active
-        assert recorder.child_processes()["forked_children"] == 1
+        assert recorder.child_processes()["fork_calls"] == 1
     finally:
         os.close(read_fd)
         recorder.stop()
@@ -78,8 +78,8 @@ def test_launch_attempts_include_failures_and_deduplicate_nested_events():
             processes.run(["c1-program-that-does-not-exist"])
     finally:
         recorder.stop()
-    assert recorder.child_processes()["other_launch_attempts"] == 2
-    assert recorder.child_processes()["forked_children"] == 0
+    assert recorder.child_processes()["launch_attempts_seen"] == 2
+    assert recorder.child_processes()["fork_calls"] == 0
 
 
 def test_direct_spawn_attempts_are_not_suppressed_by_an_old_popen():
@@ -97,7 +97,7 @@ def test_direct_spawn_attempts_are_not_suppressed_by_an_old_popen():
             os.waitpid(pid, 0)
     finally:
         recorder.stop()
-    assert recorder.child_processes()["other_launch_attempts"] == 3
+    assert recorder.child_processes()["launch_attempts_seen"] == 3
 
 
 def test_fork_then_exec_is_one_forked_child():
@@ -116,8 +116,8 @@ def test_fork_then_exec_is_one_forked_child():
     finally:
         recorder.stop()
     counts = recorder.child_processes()
-    assert counts["forked_children"] == 1
-    assert counts["other_launch_attempts"] == 0
+    assert counts["fork_calls"] == 1
+    assert counts["launch_attempts_seen"] == 0
 
 
 def test_spawn_child_is_disclosed_with_the_platform_blind_spot(tmp_path):
@@ -132,6 +132,6 @@ def test_spawn_child_is_disclosed_with_the_platform_blind_spot(tmp_path):
         " p.start()\n p.join()\n assert p.exitcode == 0\n")
     out, _ = launch(tmp_path, "run", "app.py", "--timeout=0")
     counts = json.loads((tmp_path / ".ldr/last.json").read_text())["status"]["child_processes"]
-    assert counts["forked_children"] == 0
-    assert counts["other_launch_attempts"] == (1 if os.name == "nt" else 2 if sys.version_info >= (3, 14) else 0)
+    assert counts["fork_calls"] == 0
+    assert counts["launch_attempts_seen"] == (1 if os.name == "nt" else 2 if sys.version_info >= (3, 14) else 0)
     assert "3.12/3.13" in counts["note"] and "may be missing" in out
