@@ -368,7 +368,8 @@ class CallStream:
             state = self._compare(frame_id, signature, comparable, root)
             self.pending_fp.append(
                 (ordinal, frame_id, parent, function, error_type, parts,
-                 None if comparable else "uncomparable", signature, state, root)
+                 (self.previous.gap_reason(frame_id, root) if self.previous is not None else None)
+                 or (None if comparable else "uncomparable"), signature, state, root)
             )
             if sizes:
                 self.add_sizes(ordinal, sizes)
@@ -494,6 +495,8 @@ class CallStream:
         previous = self.previous
         if previous is None or not previous.covers(frame_id, root):
             return None
+        if previous.gap_reason(frame_id, root):
+            return "not compared"
         known = previous.signature(frame_id)
         if known is None:
             return "new"

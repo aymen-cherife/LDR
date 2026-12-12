@@ -832,19 +832,20 @@ class Recorder:
     def callback_failures(self):
         entries = [
             {"exception": key[0], "message": key[1], "function": key[2],
-             "event": key[3], "loss": key[4], "count": count}
+             "event": key[3], "loss": key[4], "address": key[5], "count": count}
             for key, count in self._callback_failure_counts.items()
         ]
         return {"total": sum(item["count"] for item in entries), "entries": entries}
 
     def _callback_failed(self, code, event, error, frame):
+        address = self.call_stream.frame_address(frame) if self.call_stream is not None else None
         def note(error, loss):
             kind = type(error)
             text = capture_error(error)
             prefix = kind.__name__ + ": "
             message = text[len(prefix):] if text.startswith(prefix) else text
             key = (kind.__module__ + "." + kind.__qualname__, message,
-                   code.co_qualname, event, loss)
+                   code.co_qualname, event, loss, address)
             self._callback_failure_counts[key] = self._callback_failure_counts.get(key, 0) + 1
 
         note(error, "remaining capture for this call")

@@ -473,7 +473,7 @@ class TraceStore:
         if self._comparison is None:
             return None
         reference = self._comparison.previous
-        return reference.run_id, reference.table, reference.roots
+        return reference.run_id, reference.table, reference.roots, reference.functions, reference.coverage
 
     def comparison_result(self, files, stopped=None):
         if self._comparison is None:

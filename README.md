@@ -295,3 +295,10 @@ values: nonstandard tzinfo is read as object state. LDR's own instances and
 modules are named leaves, so an internal LDR change does not become user
 state. Previous signature formats are explicitly not compared; see
 [the signature specification](docs/signature-v2.md#format-v3-c2).
+
+A partial previous recording remains the reference. Completed evidence is
+compared; capture-loss gaps are reported as **not compared**, with their
+count and reason. When the lost callback makes subsequent call addresses
+uncertain, the affected test scope (or the whole script when no test scope
+is known) cannot support a verdict. A successful native-to-Python fallback
+that recovers the evidence is complete capture.

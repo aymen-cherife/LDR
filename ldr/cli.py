@@ -453,6 +453,8 @@ def _previous_run_note(reference: dict) -> str:
     if reference.get("not_compared"):
         text += f", {reference['not_compared']} not compared (a value was too large or incomplete)"
     text += ". Calls that differ keep full detail.\n"
+    for gap in reference.get("not_compared_reasons", ()):
+        text += f"NOT COMPARED: {gap['count']} call(s): {gap['reason']}.\n"
     if stopped := reference.get("stopped"):
         address = stopped["address"] or "(no call recorded)"
         reason = "died at" if stopped["reason"] == "died" else "write failed after"
@@ -1454,11 +1456,11 @@ def main(argv=None) -> int:
             callback_failures = {}
             for summary in stream_summaries:
                 for entry in summary.get("callback_failures", {}).get("entries", []):
-                    key = tuple(entry[name] for name in ("exception", "message", "function", "event", "loss"))
+                    key = tuple(entry.get(name) for name in ("exception", "message", "function", "event", "loss", "address"))
                     callback_failures[key] = callback_failures.get(key, 0) + entry["count"]
             status["callback_failures"] = {
                 "total": sum(callback_failures.values()),
-                "entries": [dict(zip(("exception", "message", "function", "event", "loss"), key), count=count)
+                "entries": [dict(zip(("exception", "message", "function", "event", "loss", "address"), key), count=count)
                             for key, count in callback_failures.items()],
             }
             capture_failures = {}

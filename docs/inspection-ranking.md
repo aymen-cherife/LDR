@@ -172,3 +172,16 @@ calling timezone methods, and LDR instances/modules are named leaves. This
 changes comparison bytes, not the existing rendered detail-state format.
 Old-format recordings are disclosed as not compared. See signature-v2.md,
 section “Format v3 (C2)”, for the complete encoding changes.
+
+## Previous-run capture coverage
+
+The immediately previous matching run remains n-1 after capture loss.
+Callback disclosures include their captured address when available. A lost
+callback can shift later invocation addresses: the affected test root is
+therefore marked not compared, rather than turning a later invocation into
+a false new/changed/missing verdict. If the address or test root was never
+captured, the entire previous recording's scope is explicitly uncertain.
+`status.reference.not_compared_reasons` gives each reason and its call count;
+the stored call's reference field carries its coverage reason. Recorded
+calls outside a known affected test root are still compared. Successful
+native fallback is not loss. No evidence row is removed by this policy.

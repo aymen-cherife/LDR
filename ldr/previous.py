@@ -46,8 +46,8 @@ def root_of(frame_id: str) -> str:
 
 
 def _skipped(status: dict) -> bool:
-    """A run that cannot be compared with: a rerun for detail, or one that did not finish."""
-    return bool(status.get("rerun") or status.get("died") or status.get("incomplete"))
+    """Detail reruns are not n-1; partial recordings remain evidence."""
+    return bool(status.get("rerun"))
 
 
 def _candidates(connection, run_id: str):
@@ -122,15 +122,26 @@ class Previous:
     tests (or the one test of a rerun) that both runs have; a call outside them is not compared.
     """
 
-    def __init__(self, run_id: str, table: dict, roots=None, functions=()):
+    def __init__(self, run_id: str, table: dict, roots=None, functions=(), coverage=()):
         self.run_id = run_id
         self.table = table
         self.functions = functions
+        self.coverage = coverage
         self.roots = frozenset(roots) if roots is not None else None
 
     def covers(self, frame_id: str, root=None) -> bool:
         """Whether this call is in the part of the previous run that is compared."""
         return self.roots is None or (root if root is not None else root_of(frame_id)) in self.roots
+
+    def gap_reason(self, frame_id, root=None):
+        for gap in self.coverage:
+            scope = gap.get("root")
+            if scope is not None and (root if root is not None else root_of(frame_id)) != scope:
+                continue
+            if gap.get("missing_only") and frame_id in self.table:
+                continue
+            return gap["reason"]
+        return None
 
     def signature(self, frame_id: str):
         entry = self.table.get(frame_id)
@@ -149,12 +160,31 @@ def load(connection, run_id: str, roots=None) -> Previous:
     names = {}
     table = {}
     rows = connection.execute(
-        "SELECT frame_id, signature, function FROM call_records WHERE run_id = ?", (run_id,)
+        "SELECT NULL, NULL, NULL, status FROM runs WHERE id=? UNION ALL "
+        "SELECT frame_id, signature, function, NULL FROM call_records WHERE run_id=?", (run_id, run_id)
     )
-    for address, signature, function in rows:
-        if wanted is None or root_of(address) in wanted:
+    status = {}
+    for address, signature, function, payload in rows:
+        if address is None:
+            status = json.loads(payload) if payload else {}
+        elif wanted is None or root_of(address) in wanted:
             table[address] = (bytes(signature), names.setdefault(function, len(names)))
-    return Previous(run_id, table, wanted, tuple(names))
+    coverage = []
+    failures = status.get("callback_failures") or {}
+    entries = failures.get("entries") or ([{}] if failures.get("total") else [])
+    for entry in entries:
+        address = entry.get("address")
+        scope = root_of(address) if address and _ROOT.match(address) else None
+        location = address or "unknown address"
+        affected = scope or "entire recording"
+        coverage.append({"root": scope, "reason":
+            f"previous run lost capture at {location} (affected scope: {affected}; call-address continuity unavailable)"})
+    if status.get("died") or status.get("incomplete"):
+        stopped = status.get("last_address") or "unknown address"
+        reason = "died" if status.get("died") else "lost capture"
+        coverage.append({"root": None, "missing_only": True,
+                         "reason": f"previous run {reason} at {stopped}"})
+    return Previous(run_id, table, wanted, tuple(names), tuple(coverage))
 
 
 def run_for_tests(connection, run_id: str, node_ids, *, replicated=False) -> tuple[str | None, list[str] | None]:
@@ -201,6 +231,7 @@ class Comparison:
         self.seen = set()
         self.counts = {}
         self.last_address = None
+        self.not_compared_reasons = {}
 
     def record(self, fingerprints):
         for row in fingerprints:
@@ -208,6 +239,9 @@ class Comparison:
             self.last_address = address
             if verdict is None:
                 continue
+            reason = self.previous.gap_reason(address, row[9] if len(row)>9 else None)
+            if reason:
+                self.not_compared_reasons[reason] = self.not_compared_reasons.get(reason,0)+1
             if verdict != "new":
                 self.seen.add(address)
             root = (row[9] if len(row) > 9 and row[9] is not None else root_of(address)) if self.tests is not None else None
@@ -241,11 +275,17 @@ class Comparison:
                 if verdict in ("changed", "new"):
                     changed[function] = changed.get(function, 0) + number
         missing = {}
+        gap_counts = dict(self.not_compared_reasons)
         if stopped:
             result["stopped"] = {"reason": stopped, "address": self.last_address}
         else:
             for address in self.previous.addresses() - self.seen:
                 if roots is None or root_of(address) in roots:
+                    reason = self.previous.gap_reason(address)
+                    if reason:
+                        counts["not_compared"] += 1
+                        gap_counts[reason] = gap_counts.get(reason,0)+1
+                        continue
                     function = self.previous.functions[self.previous.table[address][1]]
                     missing.setdefault(function, []).append(address)
                     changed[function] = changed.get(function, 0) + 1
@@ -255,6 +295,9 @@ class Comparison:
             changed_detail={function: [number, number if varied else 0] for function, number in sorted(changed.items())},
             files_unchanged=varied if files is not None else None,
         )
+        if gap_counts:
+            result["not_compared_reasons"] = [
+                {"reason": reason, "count": count} for reason,count in gap_counts.items()]
         return result, missing
 
 
