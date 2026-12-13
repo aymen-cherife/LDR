@@ -862,7 +862,7 @@ class Background:
 def save(ldr_dir: str, report: Report, *, merge_after: float | None = None,
          run_id: str | None = None) -> None:
     """Attach machine facts only to the result owned by the specified run."""
-    from .store import atomic_json, bounded_result, publication_error, publication_lock
+    from .store import atomic_json, bounded_result, publication_error, publication_lock, merge_machine
     path = os.path.join(ldr_dir, "machine.json")
     try:
         with publication_lock(ldr_dir):
@@ -870,12 +870,7 @@ def save(ldr_dir: str, report: Report, *, merge_after: float | None = None,
             if run_id is None:
                 return
             path = os.path.join(ldr_dir, "runs", run_id, "last.json")
-            with open(path, encoding="utf-8") as handle:
-                data = json.load(handle)
-            if data.get("status", {}).get("run_id") != run_id:
-                raise ValueError("result belongs to another run")
-            data["status"]["machine"] = report.data()
-            atomic_json(path, data)
+            full_characters = merge_machine(path, run_id, report.data())
             latest = os.path.join(ldr_dir, "last.json")
             with open(latest, encoding="utf-8") as handle:
                 current = json.load(handle)
@@ -884,7 +879,7 @@ def save(ldr_dir: str, report: Report, *, merge_after: float | None = None,
                 current["status"]["machine"] = report.data()
                 reference = (current.get("summary") or {}).get("full_result")
                 if reference is not None:
-                    reference["characters"] = len(json.dumps(data, sort_keys=True, separators=(",", ":")))
+                    reference["characters"] = full_characters
                 atomic_json(path, bounded_result(current, ldr_dir, os.path.join(ldr_dir, "runs", run_id, "last.json")))
     except (OSError, ValueError) as error:
         publication_error(run_id or "unknown", path, error)

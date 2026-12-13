@@ -77,22 +77,66 @@ def invocation_key(descriptor: dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()[:20]
 
 
-def atomic_json(path: str, payload: Any) -> None:
+def atomic_json(path: str, payload: Any) -> int:
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")
+    return _atomic_bytes(path, (encoded,))
+
+
+def _atomic_bytes(path, fragments):
     parent = os.path.dirname(path) or "."
     os.makedirs(parent, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".ldr-", suffix=".tmp", dir=parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, sort_keys=True, separators=(",", ":"))
+        with os.fdopen(fd, "wb") as handle:
+            written = 0
+            for fragment in fragments:
+                written += handle.write(fragment)
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(temporary, 0o600)
         os.replace(temporary, path)
+        return written
     finally:
         try:
             os.unlink(temporary)
         except FileNotFoundError:
             pass
+
+
+def merge_machine(path, run_id, facts):
+    """Replace the top-level status of a canonical run-owned JSON file."""
+    with open(path, "rb") as handle:
+        raw = handle.read()
+    text = raw.decode("ascii")
+    decoder = json.JSONDecoder()
+    # Decode one top-level member at a time. Large frame trees are released
+    # before the next member and never serialized again.
+    if not text.startswith("{"):
+        raise ValueError("result is not an object")
+    offset = 1
+    status = None
+    while offset < len(text) and text[offset] != "}":
+        key, end = decoder.raw_decode(text, offset)
+        if text[end:end+1] != ":":
+            raise ValueError("result is not canonical JSON")
+        begin = end + 1
+        value, end = decoder.raw_decode(text, begin)
+        if key == "status":
+            status = value
+            span = begin, end
+        del value
+        if text[end:end+1] == "}":
+            offset = end
+            break
+        if text[end:end+1] != ",":
+            raise ValueError("result is not canonical JSON")
+        offset = end + 1
+    if text[offset:] != "}" or type(status) is not dict or status.get("run_id") != run_id:
+        raise ValueError("result belongs to another run or is invalid")
+    status["machine"] = facts
+    replacement = json.dumps(status, sort_keys=True, separators=(",", ":")).encode("ascii")
+    begin, end = span
+    return _atomic_bytes(path, (memoryview(raw)[:begin], replacement, memoryview(raw)[end:]))
 
 
 def atomic_text(path: str, text: str) -> None:
@@ -176,7 +220,7 @@ def publish_result(directory, name, text, payload, *, full_payload=None):
                 import uuid
                 owned = os.path.join(directory, "runs", run_id or uuid.uuid4().hex)
                 path = os.path.join(owned, name + ".json")
-                atomic_json(path, payload if full_payload is None else full_payload)
+                full_characters = atomic_json(path, payload if full_payload is None else full_payload)
                 full_path = path
                 path = os.path.join(owned, name + ".txt")
                 atomic_text(path, text)
@@ -204,7 +248,7 @@ def publish_result(directory, name, text, payload, *, full_payload=None):
                 payload["summary"] = summary
                 summary["full_result"] = {
                     "path": os.path.relpath(full_path, directory),
-                    "characters": len(json.dumps(full_payload, sort_keys=True, separators=(",", ":")))}
+                    "characters": full_characters}
             atomic_json(path, bounded_result(payload, directory, full_path) if full_path else payload)
             if run_id:
                 path = pointer
