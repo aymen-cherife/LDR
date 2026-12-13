@@ -24,8 +24,8 @@ def test_one_proof_supplies_the_three_streaming_parent_lookups(tmp_path):
                             capture_boundaries=False,remote=False)
     stream = recorder.call_stream = CallStream(store,'main')
     timing = CallTiming(0);timing.resume(0,None)
-    recorder._timings[id(parent)] = timing
-    recorder._receivers[id(parent)] = (parent,shared,False)
+    recorder._invocation(id(parent)).timing = timing
+    recorder._invocation(id(parent)).receiver = (parent,shared,False)
     stream.active[id(parent)] = (7,None,'parent','parent',{},None,None,True,None)
     entry = tracer._Shadow(None,id(parent),0)
     token = tracer._stack.set(((entry,'parent'),()))
@@ -33,8 +33,8 @@ def test_one_proof_supplies_the_three_streaming_parent_lookups(tmp_path):
         recorder._start_capture(frame.f_code,frame,1,'program.py:child',100)
     finally:
         tracer._stack.reset(token)
-    assert recorder._timings[id(frame)].parent is timing
-    assert recorder._receivers[id(frame)] == (frame,shared,True)
+    assert recorder._invocations[id(frame)].timing.parent is timing
+    assert recorder._invocations[id(frame)].receiver == (frame,shared,True)
     assert stream.active[id(frame)][1] == 7
     assert frame.reads == 1
 
@@ -56,13 +56,13 @@ def test_proven_parents_match_physical_walks_in_each_context(tmp_path, monkeypat
             caller = caller.f_back
     arguments = tracer.Recorder._argument_fingerprints
     def captured(recorder, code, frame, entering=False, parent_fid=None):
-        receiver = physical(recorder._receivers, frame)
+        receiver = physical({fid: state.receiver for fid, state in recorder._invocations.items() if state.receiver is not None}, frame)
         result = arguments(recorder, code, frame, entering, parent_fid)
         if entering:
             name = code.co_varnames[0] if code.co_argcount else None
             held = frame.f_locals.get(name) if name in ('self','cls') else None
             expected = held is not None and receiver is not None and held is receiver[1]
-            assert recorder._receivers[id(frame)][2] == expected
+            assert recorder._invocations[id(frame)].receiver[2] == expected
         return result
     monkeypatch.setattr(tracer.Recorder, '_argument_fingerprints', captured)
     start = CallStream.start
@@ -72,8 +72,8 @@ def test_proven_parents_match_physical_walks_in_each_context(tmp_path, monkeypat
         if fid is not None:
             assert fid == id(frame.f_back)
             assert expected is stream.active.get(fid)
-        timing = physical(recorder._timings,frame,lambda value:value.active_since is not None)
-        assert recorder._timings[id(frame)].parent is timing
+        timing = physical({fid: state.timing for fid, state in recorder._invocations.items() if state.timing is not None},frame,lambda value:value.active_since is not None)
+        assert recorder._invocations[id(frame)].timing.parent is timing
         observed.append((frame.f_code.co_name,fid is not None))
         result = start(stream, frame, *args, **kwargs)
         assert stream.active[id(frame)][1] == (expected[0] if expected is not None else None)
@@ -142,8 +142,8 @@ def test_parent_is_looked_up_after_argument_code_can_change_active_calls(tmp_pat
     namespace={};exec(compile('def child(): pass\n',str(tmp_path/'program.py'),'exec'),namespace)
     frame=SimpleNamespace(f_code=namespace['child'].__code__,f_locals={},f_back=parent)
     timing=CallTiming(0);timing.resume(0,None)
-    recorder._timings[id(parent)]=timing
-    recorder._receivers[id(parent)]=(parent,None,False)
+    recorder._invocation(id(parent)).timing=timing
+    recorder._invocation(id(parent)).receiver=(parent,None,False)
     stream.active[id(parent)]=(7,None,'parent','parent',{},None,None,True,None)
     original=recorder._argument_fingerprints
     def changed(*args,**kwargs):
@@ -166,18 +166,18 @@ def test_receiver_is_looked_up_when_argument_capture_begins(tmp_path, monkeypatc
     namespace={};exec(compile('def child(self): pass\n',str(tmp_path/'program.py'),'exec'),namespace)
     frame=SimpleNamespace(f_code=namespace['child'].__code__,f_locals={'self':shared},f_back=parent)
     timing=CallTiming(0);timing.resume(0,None)
-    recorder._timings[id(parent)]=timing
-    recorder._receivers[id(parent)]=(parent,shared,False)
+    recorder._invocation(id(parent)).timing=timing
+    recorder._invocation(id(parent)).receiver=(parent,shared,False)
     stream.active[id(parent)]=(7,None,'parent','parent',{},None,None,True,None)
     original=recorder._argument_fingerprints
     def changed(*args,**kwargs):
-        recorder._receivers[id(parent)]=(parent,None,False)
+        recorder._invocation(id(parent)).receiver=(parent,None,False)
         return original(*args,**kwargs)
     monkeypatch.setattr(recorder,'_argument_fingerprints',changed)
     token=tracer._stack.set(((tracer._Shadow(None,id(parent),0),'parent'),()))
     try: recorder._start_capture(frame.f_code,frame,1,'program.py:child',100)
     finally: tracer._stack.reset(token)
-    assert recorder._receivers[id(frame)][2] is False
+    assert recorder._invocations[id(frame)].receiver[2] is False
     assert 'self' in stream.active[id(frame)][4]
 
 
@@ -192,18 +192,18 @@ def test_stale_context_and_missing_or_inactive_parent_maps_keep_physical_fallbac
     namespace={};exec(compile('def child(self): pass\n',str(tmp_path/'program.py'),'exec'),namespace)
     frame=SimpleNamespace(f_code=namespace['child'].__code__,f_locals={'self':shared},f_back=caller)
     timing=CallTiming(0);timing.resume(0,None)
-    recorder._timings[id(caller)]=CallTiming(0)  # not active
-    recorder._timings[id(ancestor)]=timing
-    recorder._receivers[id(caller)]=(other,None,False)  # stale frame identity
-    recorder._receivers[id(ancestor)]=(ancestor,shared,False)
+    recorder._invocation(id(caller)).timing=CallTiming(0)  # not active
+    recorder._invocation(id(ancestor)).timing=timing
+    recorder._invocation(id(caller)).receiver=(other,None,False)  # stale frame identity
+    recorder._invocation(id(ancestor)).receiver=(ancestor,shared,False)
     stream.active[id(ancestor)]=(7,None,'ancestor','ancestor',{},None,None,True,None)
     # A copied context may outlive its original frame; only the actual
     # caller's live maps may determine any of the three parents.
     token=tracer._stack.set(((tracer._Shadow(None,id(caller),0),'old-address'),()))
     try: recorder._start_capture(frame.f_code,frame,1,'program.py:child',100)
     finally: tracer._stack.reset(token)
-    assert recorder._timings[id(frame)].parent is timing
-    assert recorder._receivers[id(frame)]==(frame,shared,True)
+    assert recorder._invocations[id(frame)].timing.parent is timing
+    assert recorder._invocations[id(frame)].receiver==(frame,shared,True)
     assert stream.active[id(frame)][1]==7
 
 
@@ -219,13 +219,13 @@ def test_reused_caller_id_cannot_supply_a_stream_or_timing_parent(tmp_path):
     frame = SimpleNamespace(f_code=namespace['child'].__code__, f_locals={}, f_back=caller)
     stale = CallTiming(0)
     stale.resume(0, None)
-    recorder._timings[id(caller)] = stale
-    recorder._receivers[id(caller)] = (old_frame, None, False)
+    recorder._invocation(id(caller)).timing = stale
+    recorder._invocation(id(caller)).receiver = (old_frame, None, False)
     stream.active[id(caller)] = (99, None, 'dead-parent', 'dead-parent', {}, None, None, True, None)
     token = tracer._stack.set(((tracer._Shadow(None, id(caller), 0), 'dead-parent'), ()))
     try:
         recorder._start_capture(frame.f_code, frame, 1, 'program.py:child', 100)
     finally:
         tracer._stack.reset(token)
-    assert recorder._timings[id(frame)].parent is None
+    assert recorder._invocations[id(frame)].timing.parent is None
     assert stream.active[id(frame)][1] is None

@@ -28,7 +28,7 @@ def test_suspended_at_stop_leaves_no_per_frame_maps(tmp_path):
         "  old(self)\n"
         "  from ldr import tracer\n"
         "  assert not any(owner() is self for owner,*_ in getattr(tracer._cleanup_local,'pending',()))\n"
-        "  names=('_size_rows','_receivers','_immutable_inputs','_timings','_timing_frames','_mutable_evidence','_addresses','suspended','_suspended_receivers','_generator_refs','_pending_generator_cleanup')\n"
+        "  names=('_invocations','_addresses','_pending_cleanup_ids','_generator_ids')\n"
         f"  with open({str(output)!r},'w') as handle: json.dump({{name:len(getattr(self,name)) for name in names}},handle)\n"
         " stop.__code__=stop.__code__.replace(co_filename='<c1-frame-probe>')\n"
         " Recorder.stop=stop\n")
@@ -39,8 +39,7 @@ def test_suspended_at_stop_leaves_no_per_frame_maps(tmp_path):
     env["PYTHONPATH"] = os.pathsep.join((str(hooks), str(repo)))
     launch(tmp_path, "run", "app.py", "--timeout=0", env=env)
     assert json.loads(output.read_text()) == dict.fromkeys(
-        ("_size_rows", "_receivers", "_immutable_inputs", "_timings", "_timing_frames",
-         "_mutable_evidence", "_addresses", "suspended", "_suspended_receivers", "_generator_refs", "_pending_generator_cleanup"), 0)
+        ("_invocations", "_addresses", "_pending_cleanup_ids", "_generator_ids"), 0)
 
 
 @pytest.mark.parametrize("slotted", (False, True))
@@ -73,9 +72,8 @@ def test_invocation_maps_are_released_before_another_frame_can_use_them(tmp_path
         " def verify(fid):\n"
         "  for recorder in list(tracer._recorders):\n"
         "   if recorder._active:\n"
-        "    for name in ('_size_rows','_receivers','_immutable_inputs','_timings','_timing_frames','_mutable_evidence','suspended','_suspended_receivers','_generator_refs','_pending_generator_cleanup'):\n"
-        "     assert fid not in getattr(recorder,name),(name,getattr(recorder,name).get(fid),[(key,value[0].f_code.co_name) for key,value in recorder._receivers.items()])\n"
-        "    assert fid not in tracer._suspended_roots.get(recorder,{})\n"
+        "    for name in ('_invocations','_pending_cleanup_ids','_generator_ids'):\n"
+        "     assert fid not in getattr(recorder,name),(name,fid)\n"
         "    assert not any(owner() is recorder and known==fid for owner,known,*_ in getattr(tracer._cleanup_local,'pending',()))\n"
         "    if recorder.call_stream is not None:\n"
         "     assert fid not in recorder.call_stream.active\n"
@@ -159,7 +157,8 @@ def test_late_close_observer_cannot_remove_a_new_owner_of_the_frame_id():
     old.close()
     new = values()
     recorder = Recorder([])
-    recorder._generator_refs[fid] = weakref.ref(old)
+    recorder._invocation(fid).generator = weakref.ref(old)
+    recorder._generator_ids.add(fid)
     entered = threading.Event()
     mutex = threading.Lock()
     class PausedLock:
@@ -175,13 +174,13 @@ def test_late_close_observer_cannot_remove_a_new_owner_of_the_frame_id():
         future = pool.submit(recorder._closed_c_call, old.close, None)
         entered.wait()
         reference = weakref.ref(new)
-        recorder._generator_refs[fid] = reference
-        recorder._size_rows[fid] = ("new",)
+        recorder._invocation(fid).generator = reference
+        recorder._invocation(fid).sizes = ("new",)
         stream.active[fid] = ("new",)
         mutex.release()
         future.result()
-    assert recorder._generator_refs[fid] is reference
-    assert recorder._size_rows[fid] == ("new",)
+    assert recorder._invocations[fid].generator is reference
+    assert recorder._invocations[fid].sizes == ("new",)
     assert stream.active[fid] == ("new",)
 
 
@@ -256,10 +255,11 @@ def test_gc_cleanup_does_not_mutate_a_dictionary_the_signature_walk_is_reading(m
     frame = generator.gi_frame
     fid = id(frame)
     recorder._track_generator(frame)
-    reference = recorder._generator_refs[fid]
-    recorder._size_rows.update({fid: [1, 2], fid + 1: [3, 4]})
+    reference = recorder._invocations[fid].generator
+    recorder._invocation(fid).sizes = [1, 2]
+    recorder._invocation(fid + 1).sizes = [3, 4]
     monkeypatch.setattr(fp, "_native_reader", None)
-    expected = fp.fingerprint_details(recorder._size_rows)
+    expected = fp.fingerprint_details(recorder._invocations)
     original = fp._integer
     triggered = False
     def integer(value):
@@ -272,13 +272,14 @@ def test_gc_cleanup_does_not_mutate_a_dictionary_the_signature_walk_is_reading(m
         return original(value)
     monkeypatch.setattr(fp, "_integer", integer)
     try:
-        actual = fp.fingerprint_details(recorder._size_rows)
+        actual = fp.fingerprint_details(recorder._invocations)
         assert triggered
         assert actual == expected
         assert actual.visited == expected.visited
-        assert fid in recorder._size_rows
+        assert fid in recorder._invocations
+        assert recorder._invocations[fid].sizes == [1, 2]
         recorder._drain_generator_cleanup()
-        assert fid not in recorder._size_rows
+        assert fid not in recorder._invocations
     finally:
         recorder._active = False
         recorder._release_frame(fid)
@@ -306,8 +307,8 @@ def test_gc_cleanup_never_takes_stream_lock_under_the_stats_lock():
     next(generator)
     fid = id(generator.gi_frame)
     recorder._track_generator(generator.gi_frame)
-    reference = recorder._generator_refs[fid]
-    recorder._size_rows[fid] = [1, 2]
+    reference = recorder._invocations[fid].generator
+    recorder._invocation(fid).sizes = [1, 2]
     try:
         with fp._stats_lock:
             tracer._generator_collection('start', {})
@@ -316,7 +317,7 @@ def test_gc_cleanup_never_takes_stream_lock_under_the_stats_lock():
         assert forbidden == []
         assert recorder.callback_failures()['total'] == 0
         recorder._drain_generator_cleanup()
-        assert fid not in recorder._size_rows
+        assert fid not in recorder._invocations
     finally:
         recorder._active = False
         recorder._release_frame(fid)
