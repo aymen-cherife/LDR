@@ -262,3 +262,8 @@ its entry. No instance values are cached. A cross-walk identity is inspected
 fresh even when the caller holds an older per-walk snapshot. Purely native
 values allocate no Python inspection cache. Fallback structural reads activate
 one lazily and discard it when the native call returns, including errors.
+
+Failure disclosures read exception and value class labels through the same
+C-level type descriptors as structural inspection, without dispatching a
+program metaclass's attribute lookup. Exception message rendering and
+redaction retain their existing behavior.
