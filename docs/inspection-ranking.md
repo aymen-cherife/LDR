@@ -125,6 +125,8 @@ expanded. Instances defined by `ldr` or `ldr.*` render as
 the graph pre-pass and rendering. Other data, redaction and reference rules
 remain unchanged.
 
+The native load self-check also verifies its child audit filter; an older extension missing that API falls back to the Python reader with the existing load/self-check reason.
+
 When the native reader is selected, the child audit observer filters unrelated events in native code before entering Python. Launch events and the registration probe retain their original hook order, arguments, and Python caller; the Python reader uses the same observer directly.
 
 Child-process coverage is disclosed in status.child_processes. `fork_calls` counts parent os.register_at_fork callbacks, including failed forks; a failed fork raises in your program. `launch_attempts_seen` counts observed launch attempts, including failures; nested platform launch events within subprocess.Popen count once. An earlier audit hook can block a launch before LDR sees it. Fork children disable inherited monitoring and transport before user code resumes. Audit registration or counting failure makes the attempt count unavailable with its reason. Multiprocessing spawn children on Linux and macOS on Python 3.12/3.13 raise no audit event and may be missing.

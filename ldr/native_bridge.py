@@ -219,6 +219,12 @@ def select_reader(module=None):
 
 
 def _self_check(engine):
+    observed=[]
+    observer=engine.module._child_audit_filter(lambda event,args: observed.append((event,args)))
+    observer('ldr.child_launch_probe',())
+    observer('builtins.id',(0,))
+    if observed!=[('ldr.child_launch_probe',())]:
+        raise ValueError('self-check native child audit filter differs')
     import collections
     import hashlib
     class DictValue: pass

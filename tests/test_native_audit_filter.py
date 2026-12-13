@@ -82,3 +82,13 @@ def test_missing_extension_uses_the_existing_native_test_contract(monkeypatch):
                         False if path.name == 'lib_native.so' else original_exists(path))
     with pytest.raises(pytest.skip.Exception, match='native module not built'):
         native()
+
+
+def test_missing_audit_filter_disables_stale_native_extension(monkeypatch):
+    from ldr import native_bridge as bridge
+    module = native()
+    monkeypatch.delattr(module, '_child_audit_filter')
+    reader, reason = bridge.select_reader(module)
+    assert reader is None
+    assert 'native load/self-check failed' in reason
+    assert '_child_audit_filter' in reason
