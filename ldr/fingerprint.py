@@ -823,10 +823,10 @@ def _record_native_failure(error, value):
     value_kind = type(value)
     from .node import capture_error
     text = capture_error(error)
-    prefix = kind.__name__ + ": "
+    prefix = type_label(kind) + ": "
     message = text[len(prefix):] if text.startswith(prefix) else text
-    key = (kind.__module__ + "." + kind.__qualname__, message, function, role,
-           value_kind.__module__ + "." + value_kind.__qualname__)
+    key = (type_identity(kind), message, function, role,
+           type_identity(value_kind))
     _native_failure_counts[key] = _native_failure_counts.get(key, 0) + 1
 
 

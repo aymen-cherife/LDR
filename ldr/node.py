@@ -496,7 +496,7 @@ def capture_error(error: BaseException) -> str:
     except Exception:
         detail = "<message unavailable>"
     try:
-        name = type(error).__name__
+        name = type_label(type(error))
     except Exception:
         name = "Exception"
     return f"{name}: {detail}"
