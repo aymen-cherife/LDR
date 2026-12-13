@@ -3,12 +3,7 @@ import sys
 import pytest
 
 
-def native():
-    try:
-        from ldr import _native
-    except ImportError:
-        pytest.skip('native module not built')
-    return _native
+from test_native_v2 import native
 
 
 @pytest.mark.parametrize('event', ['builtins.id', 'sys._getframe', 'open', 'non-ascii-\u00e9', '\ud800'])
@@ -72,3 +67,18 @@ def test_bad_direct_calls_raise_instead_of_reading_invalid_arguments():
             observer(*args)
     with pytest.raises(TypeError, match='callable'):
         native()._child_audit_filter(1)
+
+
+def test_missing_extension_uses_the_existing_native_test_contract(monkeypatch):
+    import importlib
+    from pathlib import Path
+    from types import SimpleNamespace
+    original_import = importlib.import_module
+    original_exists = Path.exists
+    monkeypatch.setattr(importlib, 'import_module', lambda name, *args, **kwargs:
+                        SimpleNamespace() if name == 'ldr._native'
+                        else original_import(name, *args, **kwargs))
+    monkeypatch.setattr(Path, 'exists', lambda path:
+                        False if path.name == 'lib_native.so' else original_exists(path))
+    with pytest.raises(pytest.skip.Exception, match='native module not built'):
+        native()
