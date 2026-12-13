@@ -408,6 +408,11 @@ class _Walk:
         self.visited = 0
 
     def encode(self, value: Any, out: hashlib.blake2b) -> None:
+        from .structure import inspection
+        with inspection():
+            self._encode_stack(value, out)
+
+    def _encode_stack(self, value, out):
         stack = [iter(((value, out),))]
         while stack:
             child = next(stack[-1], None)
@@ -448,7 +453,7 @@ class _Walk:
         elif kind is decimal.Decimal:
             self.immutable = False
             self._text(b"D", str(value).encode(), out)
-        elif any(kind is base for base in (list, tuple, dict, set, frozenset)):
+        elif (kind is list or kind is tuple or kind is dict or kind is set or kind is frozenset):
             if kind is not tuple and kind is not frozenset:
                 self.immutable = False
             return self._container(kind, value, out)

@@ -1,7 +1,8 @@
 """Prototype boundary for nodes the native reader cannot yet encode exactly."""
-import functools,decimal,datetime,types,abc,enum
+import functools,decimal,datetime,types,abc,enum,weakref
 SPECIAL_TYPES=(functools.partial,types.MethodType,types.FunctionType,types.BuiltinFunctionType,decimal.Decimal,datetime.date,datetime.time,datetime.datetime,datetime.timedelta,type,abc.ABCMeta,range,type(Ellipsis),type(NotImplemented))
 from . import redact
+from .structure import begin_inspection, end_inspection
 ENUM_META=enum.EnumType
 
 
@@ -13,13 +14,53 @@ class Sink:
 
 
 class Fallback:
-    def __init__(self):
+    def __init__(self,module=None):
         global fp
         from . import fingerprint as fp
         self.walk=fp._Walk(fp.DEFAULT_BUDGET,True)
         self.sink=Sink()
+        self.module=module
+        self._type_names={}
+        self._type_epoch=None
+        self._inspecting=False
+    def inspect(self):
+        if not self._inspecting:
+            self._previous_inspection=begin_inspection()
+            self._inspecting=True
+    def finish_inspection(self):
+        if self._inspecting:
+            end_inspection(self._previous_inspection)
+            self._previous_inspection=None
+            self._inspecting=False
     def type_identity(self,kind):
-        return fp.type_identity(kind)
+        if self.module is None:
+            return fp.type_identity(kind)
+        epoch=self.module._type_epoch()
+        if epoch!=self._type_epoch:
+            self._type_names.clear()
+            self._type_epoch=epoch
+        key=id(kind)
+        found=self._type_names.get(key)
+        if found is not None and found[0]() is kind:
+            return found[1]
+        self.module._watch_type(kind)
+        # Cross-walk facts must come from a fresh inspection, even when the
+        # current walk holds a snapshot taken before a concurrent class edit.
+        previous=begin_inspection()
+        try:
+            identity=fp.type_identity(kind)
+        finally:
+            end_inspection(previous)
+        if self.module._type_epoch()==epoch:
+            owner=weakref.ref(self)
+            def gone(reference):
+                target=owner()
+                if target is not None:
+                    current=target._type_names.get(key)
+                    if current is not None and current[0] is reference:
+                        target._type_names.pop(key,None)
+            self._type_names[key]=(weakref.ref(kind,gone),identity)
+        return identity
     def secret_key(self,value):
         return fp.is_secret_name(value)
     def secret_text(self,value):
@@ -40,6 +81,7 @@ class Fallback:
         except Exception: status=fp.FAILED
         return data,status,fp.thread_normalized()-before
     def start(self,value,active,visited,partial_ok,max_nodes=None):
+        self.inspect()
         self.walk.budget=fp.Budget(max_nodes)
         self.normalized_before=fp.thread_normalized()
         self.walk.active=active;self.walk.visited=visited-1;self.walk.partial_ok=partial_ok
@@ -98,9 +140,10 @@ class Reader:
     def refresh(self):
         token=redact.text_policy()
         if self.core is None or not redact.same_text_policy(self.token) or self.fast_min!=fp.FAST_PATH_MIN:
+            self.fallback=Fallback(self.module)
             self.core=self.module.ReaderCore(fp._TMP_PREFIXES,
                 [s.encode('utf8','surrogatepass') for s,_ in redact._environment[0]],
-                [(s.encode('utf8','surrogatepass'),len(s)>=8) for s in redact._argv_secrets[1]],redact._ALL_MARKERS,Fallback(),SPECIAL_TYPES,ENUM_META,DICT_GETTER,fp.FAST_PATH_MIN,fp._TMP_FOLD,_opaque_types())
+                [(s.encode('utf8','surrogatepass'),len(s)>=8) for s in redact._argv_secrets[1]],redact._ALL_MARKERS,self.fallback,SPECIAL_TYPES,ENUM_META,DICT_GETTER,fp.FAST_PATH_MIN,fp._TMP_FOLD,_opaque_types())
             self.token=token
             self.fast_min=fp.FAST_PATH_MIN
     def walk(self,value,budget=None,partial_ok=True):
@@ -109,6 +152,7 @@ class Reader:
         try:
             return self.core.walk(value,partial_ok,(budget or fp.DEFAULT_BUDGET).max_nodes)
         finally:
+            self.fallback.finish_inspection()
             fp.STATS.add(tmp_normalized=normalized-fp.thread_normalized())
     def capture(self,value,budget=None,partial_ok=True):
         self.refresh()
@@ -116,6 +160,7 @@ class Reader:
         try:
             return self.core.capture(value,partial_ok,(budget or fp.DEFAULT_BUDGET).max_nodes)
         finally:
+            self.fallback.finish_inspection()
             fp.STATS.add(tmp_normalized=normalized-fp.thread_normalized())
     def stats(self):
         return self.core.stats()

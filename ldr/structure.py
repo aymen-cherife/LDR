@@ -50,13 +50,59 @@ class _UnsafeNamespace(dict):
     """Exact-string metadata only; other keys make resolution untrusted."""
 
 
+
+from contextlib import contextmanager
+from threading import local
+_inspections = local()
+
+
+def begin_inspection():
+    previous = getattr(_inspections, "current", None)
+    _inspections.current = False  # allocate only when a type is inspected
+    return previous
+
+
+def end_inspection(previous):
+    _inspections.current = previous
+
+
+@contextmanager
+def inspection():
+    """Own type facts for one walk, including nested independent walks."""
+    previous = begin_inspection()
+    try:
+        yield
+    finally:
+        end_inspection(previous)
+
+
 def _namespace(cls):
+    current = getattr(_inspections, "current", None)
+    if current is False:
+        current = _inspections.current = ({}, {})
+    if current is None:
+        return _checked_namespace(cls)
+    key = id(cls)
+    entry = current[0].get(key)
+    if entry is not None:
+        return entry[1]
+    namespace = _checked_namespace(cls)
+    current[0][key] = (cls, namespace)
+    return namespace
+
+
+def _checked_namespace(cls):
+    # Own exact keys. A proof about a live mappingproxy becomes stale if
+    # another thread inserts a colliding program key after validation.
     namespace = _TYPE_DICT(cls)
-    if all(type(name) is str for name in namespace):
-        return namespace
-    # A mapping lookup can invoke a stored key's equality even when the lookup
-    # key is an exact string. Iteration itself does not hash or compare keys.
-    return _UnsafeNamespace((name,value) for name,value in namespace.items() if type(name) is str)
+    fields = {}
+    unsafe = False
+    for name, value in namespace.items():
+        if type(name) is str:
+            fields[name] = value
+        else:
+            unsafe = True
+    return _UnsafeNamespace(fields) if unsafe else fields
 
 
 def module_name(cls, namespace=None):
@@ -67,7 +113,8 @@ def module_name(cls, namespace=None):
         return value
     if any(owner is str for owner in _TYPE_MRO(type(value))):
         return str.__str__(value)
-    if "__module__" not in namespace and type(namespace) is not _UnsafeNamespace:
+    if ("__module__" not in namespace and type(namespace) is not _UnsafeNamespace
+            and not (_TYPE_FLAGS(cls) & (1 << 9))):
         return _safe(_TYPE_MODULE, cls)
     return ""
 
@@ -184,6 +231,21 @@ def _discover(cls, mro, names):
 
 
 def _layout(cls):
+    current = getattr(_inspections, "current", None)
+    if current is False:
+        current = _inspections.current = ({}, {})
+    if current is None:
+        return _validated_layout(cls)
+    key = id(cls)
+    entry = current[1].get(key)
+    if entry is not None:
+        return entry[1]
+    result = _validated_layout(cls)
+    current[1][key] = (cls, result)
+    return result
+
+
+def _validated_layout(cls):
     mro = _TYPE_MRO(cls)
     reader = _readers.get(id(cls))
     names = _names(cls)
@@ -308,8 +370,12 @@ def read(value: Any, *, include_unset: bool = False, unset_marker: Any = UNSET, 
         if replaced:
             _discover(cls, _TYPE_MRO(cls), _names(cls))
         state = _read_dict(value, reader, namespaces, safe=safe_dict)
-        incomplete = safe_dict and ((reader.dictionary is not None and state is None)
-                                     or any(type(ns) is _UnsafeNamespace for ns in namespaces))
+        incomplete = safe_dict and reader.dictionary is not None and state is None
+        if safe_dict and not incomplete:
+            for namespace in namespaces:
+                if type(namespace) is _UnsafeNamespace:
+                    incomplete = True
+                    break
         if state is not None:
             fields.extend((key, item) for key, item in tuple(state.items()) if type(key) is str)
 

@@ -144,6 +144,8 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     layout::initialize(module.py())?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add_function(wrap_pyfunction!(watcher_count, module)?)?;
+    module.add_function(wrap_pyfunction!(_type_epoch, module)?)?;
+    module.add_function(wrap_pyfunction!(_watch_type, module)?)?;
     module.add_function(wrap_pyfunction!(_test_panic, module)?)?;
     module.add_class::<reader::ReaderCore>()?;
     module.add_function(wrap_pyfunction!(capture::prepare_call, module)?)?;
@@ -160,4 +162,14 @@ fn watcher_count() -> i32 {
 #[pyfunction]
 fn _test_panic() {
     panic!("injected native panic");
+}
+
+#[pyfunction]
+fn _type_epoch() -> u64 {
+    layout::type_epoch()
+}
+
+#[pyfunction]
+fn _watch_type(py: Python<'_>, kind: &Bound<'_, PyAny>) -> PyResult<()> {
+    unsafe { layout::watch_type(py, kind.as_ptr()) }
 }

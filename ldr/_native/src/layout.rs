@@ -21,6 +21,20 @@ unsafe extern "C" fn changed(_: *mut ffi::PyObject) -> i32 {
     EPOCH.fetch_add(1, Ordering::Relaxed);
     0
 }
+pub fn type_epoch() -> u64 {
+    EPOCH.load(Ordering::Relaxed)
+}
+
+pub unsafe fn watch_type(py: Python<'_>, cls: *mut ffi::PyObject) -> PyResult<()> {
+    if ffi::PyType_Check(cls) == 0 {
+        return Err(pyo3::exceptions::PyTypeError::new_err("expected a type"));
+    }
+    if PyType_Watch(WATCHER.load(Ordering::Relaxed), cls) < 0 {
+        return Err(PyErr::fetch(py));
+    }
+    Ok(())
+}
+
 #[pyclass(module = "ldr._native")]
 struct Gone {
     address: usize,

@@ -246,3 +246,19 @@ before promotion. Entry ordinals do not establish completion order: an
 outer call can enter first and complete last. If staging is already gone,
 only an explicitly recorded last address is reused; otherwise it is unknown,
 rather than guessed from the highest ordinal. Committed rows remain intact.
+
+During a signature walk, safe class namespaces and validated layouts are shared
+by objects of the same type. Nested walks own separate inspection state. The
+Python inspection cache is discarded when that walk ends, including errors.
+The next walk validates class edits again. Another thread can mutate a class or
+value during a walk, so the result observes a live structure rather than an
+atomic snapshot of the program. Inspection does not execute program hooks.
+Native type layouts retain their existing type-watcher invalidation.
+
+Native fallback type identity strings use the reader's existing type watcher.
+Each entry owns a weak class reference, which is checked before reuse. Class
+edits invalidate the cache through that watcher, and class collection removes
+its entry. No instance values are cached. A cross-walk identity is inspected
+fresh even when the caller holds an older per-walk snapshot. Purely native
+values allocate no Python inspection cache. Fallback structural reads activate
+one lazily and discard it when the native call returns, including errors.
