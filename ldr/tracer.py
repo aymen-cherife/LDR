@@ -170,7 +170,11 @@ def _install_child_audit():
     if not _launch_audit_installed:
         _launch_audit_installed = True
         try:
-            sys.addaudithook(_audit_child_launch)
+            observer = _audit_child_launch
+            reader = _fingerprint_module._native_reader
+            if reader is not None:
+                observer = reader.module._child_audit_filter(observer)
+            sys.addaudithook(observer)
             sys.audit("ldr.child_launch_probe", _launch_probe)
             if not _launch_audit_ready:
                 _launch_audit_error = "an existing audit hook prevented registration"

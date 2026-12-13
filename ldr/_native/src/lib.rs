@@ -144,6 +144,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     layout::initialize(module.py())?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add_function(wrap_pyfunction!(watcher_count, module)?)?;
+    module.add_function(wrap_pyfunction!(_child_audit_filter, module)?)?;
     module.add_function(wrap_pyfunction!(_type_epoch, module)?)?;
     module.add_function(wrap_pyfunction!(_watch_type, module)?)?;
     module.add_function(wrap_pyfunction!(_test_panic, module)?)?;
@@ -172,4 +173,55 @@ fn _type_epoch() -> u64 {
 #[pyfunction]
 fn _watch_type(py: Python<'_>, kind: &Bound<'_, PyAny>) -> PyResult<()> {
     unsafe { layout::watch_type(py, kind.as_ptr()) }
+}
+
+// A native audit callable keeps irrelevant events out of Python entirely.
+// CPython owns strong references to its bound observer and module name.
+unsafe extern "C" fn child_audit_dispatch(
+    observer: *mut ffi::PyObject,
+    args: *mut ffi::PyObject,
+) -> *mut ffi::PyObject {
+    if ffi::PyTuple_Size(args) != 2 {
+        ffi::PyErr_SetString(ffi::PyExc_TypeError, c"audit observer needs event and arguments".as_ptr());
+        return std::ptr::null_mut();
+    }
+    let event = ffi::PyTuple_GetItem(args, 0);
+    let payload = ffi::PyTuple_GetItem(args, 1);
+    if ffi::PyUnicode_Check(event) == 0 || ffi::PyTuple_Check(payload) == 0 {
+        ffi::PyErr_SetString(ffi::PyExc_TypeError, c"audit event must be str and arguments must be tuple".as_ptr());
+        return std::ptr::null_mut();
+    }
+    let n = ffi::PyUnicode_GetLength(event);
+    // Compare Unicode directly: surrogate event names remain harmless, and no
+    // UTF-8 buffer or Python encoding operation is needed.
+    let relevant = [c"ldr.child_launch_probe", c"subprocess.Popen", c"os.posix_spawn",
+                    c"_winapi.CreateProcess", c"_posixsubprocess.fork_exec"]
+        .iter().any(|name| n as usize == name.to_bytes().len()
+            && ffi::PyUnicode_CompareWithASCIIString(event, name.as_ptr()) == 0);
+    if relevant {
+        let result = ffi::PyObject_CallObject(observer, args);
+        if result.is_null() { return result; }
+        ffi::Py_DECREF(result);
+    }
+    ffi::Py_INCREF(ffi::Py_None());
+    ffi::Py_None()
+}
+
+// This immutable definition outlives every callable created from it. CPython
+// requires a mutable pointer here but never modifies the definition.
+static mut CHILD_AUDIT_METHOD: ffi::PyMethodDef = ffi::PyMethodDef {
+    ml_name: c"_child_audit_dispatch".as_ptr(),
+    ml_meth: ffi::PyMethodDefPointer { PyCFunction: child_audit_dispatch },
+    ml_flags: ffi::METH_VARARGS,
+    ml_doc: c"Filter child launch audit events before entering Python.".as_ptr(),
+};
+
+#[pyfunction]
+fn _child_audit_filter<'py>(py: Python<'py>, observer: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    if !observer.is_callable() { return Err(PyTypeError::new_err("observer must be callable")); }
+    let module = pyo3::types::PyString::new(py, "ldr._native");
+    unsafe {
+        Bound::from_owned_ptr_or_err(py, ffi::PyCFunction_NewEx(
+            std::ptr::addr_of_mut!(CHILD_AUDIT_METHOD), observer.as_ptr(), module.as_ptr()))
+    }
 }
