@@ -300,3 +300,9 @@ raw pointer identity as its native walk. This avoids incidental builtins.id
 audit events from those internal lookups. The built-in function is never
 replaced: the program's own id calls and all launch audit events retain their
 normal auditing. The Python-only path keeps builtins.id.
+
+Within a native walk, repeated instances reuse their validated positive type
+layout. The existing type-watcher epoch invalidates that local snapshot, and
+each hit checks its weak type identity; no class is kept alive by the snapshot.
+The snapshot ends with the walk. Mutable slot declarations are inspected again
+on the next walk, as with the Python reader’s per-walk inspection.

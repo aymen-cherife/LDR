@@ -231,6 +231,12 @@ impl ReaderCore {
         }
         let mut next_buffer = 1;
         let mut prefixes = HashMap::<usize, TuplePrefix>::default();
+        // A walk shares type inspection, not values. Preserve weak ownership
+        // and invalidate after watched edits, including edits during fallback.
+        // Reuse validated positive layouts within this walk only. Watcher changes
+        // invalidate the snapshot; weak identity checks reject freed/reused types.
+        let mut layouts = HashMap::<usize, Arc<layout::Layout>>::default();
+        let mut layout_epoch = layout::type_epoch();
         let mut keepers = Vec::<Py<PyAny>>::new();
         let mut delegated_controls = HashMap::default();
         unsafe {
@@ -604,32 +610,49 @@ impl ReaderCore {
                                 }
                                 partial = true;
                                 self.buffers[target].extend_from_slice(prefix);
-                            } else if let Some(layout) = layout::get(
-                                py,
-                                kind,
-                                self.enum_meta.as_ptr().cast(),
-                                self.dict_getter,
-                                || {
-                                    keepers.push(Py::from_borrowed_ptr(py, obj));
-                                    keepers.push(Py::from_borrowed_ptr(py, kind.cast()));
-                                    for address in active.keys() {
-                                        keepers.push(Py::from_borrowed_ptr(
-                                            py,
-                                            *address as *mut ffi::PyObject,
-                                        ));
-                                    }
-                                    for pending in &tasks {
-                                        match pending {
-                                            Task::Value(p, _) | Task::Field(_, p, _)
-                                                if !p.is_null() =>
-                                            {
-                                                keepers.push(Py::from_borrowed_ptr(py, *p))
+                            } else if let Some(layout) = {
+                                let epoch = layout::type_epoch();
+                                if epoch != layout_epoch {
+                                    layouts.clear();
+                                    layout_epoch = epoch;
+                                }
+                                let key = kind as usize;
+                                if let Some(cached) = layouts.get(&key).filter(|entry|
+                                    ffi::PyWeakref_GetObject(entry._weak.as_ptr()) == kind.cast()) {
+                                    Some(cached.clone())
+                                } else {
+                                    let found = layout::get(
+                                        py,
+                                        kind,
+                                        self.enum_meta.as_ptr().cast(),
+                                        self.dict_getter,
+                                        || {
+                                            keepers.push(Py::from_borrowed_ptr(py, obj));
+                                            keepers.push(Py::from_borrowed_ptr(py, kind.cast()));
+                                            for address in active.keys() {
+                                                keepers.push(Py::from_borrowed_ptr(
+                                                    py,
+                                                    *address as *mut ffi::PyObject,
+                                                ));
                                             }
-                                            _ => {}
-                                        }
+                                            for pending in &tasks {
+                                                match pending {
+                                                    Task::Value(p, _) | Task::Field(_, p, _)
+                                                        if !p.is_null() =>
+                                                    {
+                                                        keepers.push(Py::from_borrowed_ptr(py, *p))
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                        },
+                                    )?;
+                                    if let Some(ref found) = found {
+                                        layouts.insert(key, found.clone());
                                     }
-                                },
-                            )? {
+                                    found
+                                }
+                            } {
                                 if ffi::Py_TYPE(obj) != kind {
                                     delegate = Some((obj, target));
                                 } else if let Some(name) = &layout.internal {
