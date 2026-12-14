@@ -289,3 +289,8 @@ the interpreter API, and omits unbound names as the Python path does. Detail and
 state capture retain their existing operations and order. Unsupported readers
 and test frame stand-ins keep the Python collection path. The load self-check
 requires the native frame API before selecting it.
+
+Machine-result merging releases the binary input before decoding any large JSON
+member tree. It reconstructs the original ASCII byte buffer only after those
+trees have been released. Content, canonical serialization, ownership checks,
+atomic replacement and fsync are unchanged.

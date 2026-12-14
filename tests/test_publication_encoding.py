@@ -67,3 +67,34 @@ def test_atomic_json_fsync_error_keeps_previous_bytes(tmp_path):
             store.atomic_json(path, {"status": {"run_id": "r"}})
     assert path.read_bytes() == b'old'
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_merge_does_not_retain_binary_input_during_json_tree_decoding(tmp_path, monkeypatch):
+    path = tmp_path / 'result.json'
+    payload = {'frames': [{'value': 'payload'}] * 200, 'status': {'run_id': 'r'}}
+    store.atomic_json(path, payload)
+    class InputBytes(bytes):
+        alive = 0
+        def __new__(cls, value):
+            cls.alive += 1
+            return super().__new__(cls, value)
+        def __del__(self): type(self).alive -= 1
+    original_open = open
+    class Input:
+        def __init__(self, handle): self.handle = handle
+        def __enter__(self): return self
+        def __exit__(self, *args): return self.handle.__exit__(*args)
+        def read(self): return InputBytes(self.handle.read())
+    def observe_open(name, mode='r', **kwargs):
+        handle = original_open(name, mode, **kwargs)
+        return Input(handle) if name == path and mode == 'rb' else handle
+    original_decoder = store.json.JSONDecoder
+    class Decoder(original_decoder):
+        def raw_decode(self, *args, **kwargs):
+            assert InputBytes.alive == 0, 'binary copy remains live while decoding the tree'
+            return super().raw_decode(*args, **kwargs)
+    monkeypatch.setattr(store, 'open', observe_open, raising=False)
+    monkeypatch.setattr(store.json, 'JSONDecoder', Decoder)
+    store.merge_machine(path, 'r', {'cpu': 1})
+    expected = dict(payload, status={'run_id': 'r', 'machine': {'cpu': 1}})
+    assert path.read_bytes() == json.dumps(expected, sort_keys=True, separators=(',', ':')).encode('ascii')

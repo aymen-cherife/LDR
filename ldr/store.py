@@ -105,9 +105,9 @@ def _atomic_bytes(path, fragments):
 
 def merge_machine(path, run_id, facts):
     """Replace the top-level status of a canonical run-owned JSON file."""
-    with open(path, "rb") as handle:
-        raw = handle.read()
-    text = raw.decode("ascii")
+    # Do not retain the binary copy while a decoded member tree is alive.
+    with open(path, encoding="ascii", newline="") as handle:
+        text = handle.read()
     decoder = json.JSONDecoder()
     # Decode one top-level member at a time. Large frame trees are released
     # before the next member and never serialized again.
@@ -136,6 +136,8 @@ def merge_machine(path, run_id, facts):
     status["machine"] = facts
     replacement = json.dumps(status, sort_keys=True, separators=(",", ":")).encode("ascii")
     begin, end = span
+    raw = text.encode("ascii")
+    del text
     return _atomic_bytes(path, (memoryview(raw)[:begin], replacement, memoryview(raw)[end:]))
 
 
