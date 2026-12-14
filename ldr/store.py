@@ -311,12 +311,24 @@ def bounded_result(payload, directory, full_path):
 
 def expand_result(payload, directory):
     reference = (payload.get("summary") or {}).get("full_result")
-    if not reference:
-        return payload
-    with open(os.path.join(directory, reference["path"]), encoding="utf-8") as handle:
-        full = json.load(handle)
-    if full.get("status", {}).get("run_id") != payload.get("status", {}).get("run_id"):
-        raise ValueError("full result belongs to another run")
+    full = payload
+    if reference:
+        with open(os.path.join(directory, reference["path"]), encoding="utf-8") as handle:
+            full = json.load(handle)
+        if full.get("status", {}).get("run_id") != payload.get("status", {}).get("run_id"):
+            raise ValueError("full result belongs to another run")
+    sections = full.get("_experimental_sqlite_sections")
+    if sections is not None:
+        if sections.get("run_id") != full.get("status", {}).get("run_id"):
+            raise ValueError("result section reference belongs to another run")
+        from .sqlite_store import TraceStore
+        full = dict(full)
+        for name in sections["names"]:
+            value = TraceStore.read_section(directory, sections["run_id"], name)
+            if value is None:
+                raise ValueError(f"referenced result section {name!r} is unavailable")
+            full[name] = value
+        del full["_experimental_sqlite_sections"]
     return full
 
 

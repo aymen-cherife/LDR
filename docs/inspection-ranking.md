@@ -306,3 +306,12 @@ layout. The existing type-watcher epoch invalidates that local snapshot, and
 each hit checks its weak type identity; no class is kept alive by the snapshot.
 The snapshot ends with the walk. Mutable slot declarations are inspected again
 on the next walk, as with the Python reader’s per-walk inspection.
+
+Experimental branch only: `exp/native-recovery-sqlite-refs` replaces duplicate
+full-result sections with explicit SQLite references after all section writes
+succeed. `_experimental_sqlite_sections` records the owning run and section
+names; each replaced member is labelled `sqlite_section`. Loading reconstructs
+the original canonical result and rejects missing sections or a different run.
+Failed section storage retains the complete JSON file. This changes the file
+format and requires the SQLite database for those sections. It is a proposal,
+not approved for merging or release.

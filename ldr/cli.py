@@ -895,7 +895,17 @@ def _write_result(
         if not stored:
             short["summary"]["whole_in"]["note"] = "SQLite section copies could not be stored; the complete result is in summary.full_result.path"
     from .store import publish_result
-    publish_result(ldr_dir, name, text, short, full_payload=payload if sections else None)
+    full = payload if sections else None
+    # Experimental proposal only: saved sections have one authoritative copy.
+    if sections and stored:
+        full = dict(payload)
+        for section_name in sections:
+            full[section_name] = {"sqlite_section": section_name}
+        full["_experimental_sqlite_sections"] = {
+            "run_id": payload.get("status", {}).get("run_id"),
+            "names": sorted(sections),
+        }
+    publish_result(ldr_dir, name, text, short, full_payload=full)
     return text_path, json_path
 
 
