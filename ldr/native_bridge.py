@@ -39,7 +39,7 @@ class Fallback:
         if epoch!=self._type_epoch:
             self._type_names.clear()
             self._type_epoch=epoch
-        key=id(kind)
+        key=fp.id(kind)
         found=self._type_names.get(key)
         if found is not None and found[0]() is kind:
             return found[1]
@@ -222,6 +222,8 @@ def select_reader(module=None):
 
 def _self_check(engine):
     import sys
+    if engine.module._identity(engine)!=id(engine):
+        raise ValueError('self-check native pointer identity differs')
     frame_values=engine.module._frame_arguments(sys._getframe(),('engine','_missing_frame_argument'))
     if tuple(frame_values)!=('engine',) or frame_values['engine'] is not engine:
         raise ValueError('self-check native frame arguments differ')

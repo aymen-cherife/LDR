@@ -22,7 +22,7 @@ from time import perf_counter_ns
 from contextlib import nullcontext
 
 from . import fingerprint as _fingerprint_module
-from .fingerprint import REDACTED, STATS, fingerprint, fingerprint_details, lifted as fingerprint_lifted
+from .fingerprint import id, REDACTED, STATS, fingerprint, fingerprint_details, lifted as fingerprint_lifted
 from .node import Node, capture, capture_error, capture_state, is_secret_name, redact_source_line
 from .redact import redact, same_text_policy, text_policy
 from .structure import type_label

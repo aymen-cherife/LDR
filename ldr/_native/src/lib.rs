@@ -143,6 +143,9 @@ fn numeric_walk(
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     layout::initialize(module.py())?;
+    let identity = unsafe { Bound::<PyAny>::from_owned_ptr_or_err(module.py(),
+        ffi::PyCFunction_NewEx(std::ptr::addr_of_mut!(IDENTITY_METHOD), module.as_ptr(), module.name()?.as_ptr()))? };
+    module.add("_identity", identity)?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add_function(wrap_pyfunction!(watcher_count, module)?)?;
     module.add_function(wrap_pyfunction!(_child_audit_filter, module)?)?;
@@ -227,3 +230,15 @@ fn _child_audit_filter<'py>(py: Python<'py>, observer: &Bound<'py, PyAny>) -> Py
             std::ptr::addr_of_mut!(CHILD_AUDIT_METHOD), observer.as_ptr(), module.as_ptr()))
     }
 }
+
+// LDR already uses borrowed pointers for native graph identity. This exposes
+// the same operation to its Python bookkeeping, not a replacement for id().
+unsafe extern "C" fn object_identity(_: *mut ffi::PyObject, value: *mut ffi::PyObject) -> *mut ffi::PyObject {
+    ffi::PyLong_FromVoidPtr(value.cast())
+}
+static mut IDENTITY_METHOD: ffi::PyMethodDef = ffi::PyMethodDef {
+    ml_name: c"_identity".as_ptr(),
+    ml_meth: ffi::PyMethodDefPointer { PyCFunction: object_identity },
+    ml_flags: ffi::METH_O,
+    ml_doc: c"Internal graph pointer identity without a Python id operation.".as_ptr(),
+};

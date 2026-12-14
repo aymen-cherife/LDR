@@ -10,6 +10,7 @@ can be compared for equality; any other status means "not compared" or
 """
 
 from __future__ import annotations
+from builtins import id
 
 import abc
 import datetime
@@ -1064,3 +1065,10 @@ def _compute_details(
 # The Python oracle is fully defined before the bridge's load-time self-check.
 from .native_bridge import select_reader as _select_reader
 _native_reader, _native_reason = _select_reader()
+
+# Internal graph identities use the same native pointer operation as the walk.
+# User calls to builtins.id and their audit events are never replaced.
+if _native_reader is not None:
+    id = _native_reader.module._identity
+from . import structure as _structure_module
+_structure_module.id = id

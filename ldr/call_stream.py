@@ -13,7 +13,7 @@ from operator import itemgetter
 from . import call_capture
 from .boundary import BoundaryStream
 from .deep import Timeline
-from .fingerprint import PARTIAL_MARK, REDACTED, SKETCH_MARK, SKETCH_TYPES, STATS, is_digest, native_failures
+from .fingerprint import id, PARTIAL_MARK, REDACTED, SKETCH_MARK, SKETCH_TYPES, STATS, is_digest, native_failures
 from . import previous as previous_runs
 from .node import capture
 from .sqlite_store import recording_failure

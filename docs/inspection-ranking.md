@@ -294,3 +294,9 @@ Machine-result merging releases the binary input before decoding any large JSON
 member tree. It reconstructs the original ASCII byte buffer only after those
 trees have been released. Content, canonical serialization, ownership checks,
 atomic replacement and fsync are unchanged.
+
+On supported native builds, LDR's internal graph/ownership keys use the same
+raw pointer identity as its native walk. This avoids incidental builtins.id
+audit events from those internal lookups. The built-in function is never
+replaced: the program's own id calls and all launch audit events retain their
+normal auditing. The Python-only path keeps builtins.id.
