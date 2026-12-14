@@ -438,6 +438,28 @@ class _Stats:
             for name, delta in deltas.items():
                 self._set_unlocked(name, object.__getattribute__(self, name) + delta)
 
+    def finish(self, visited, value_type):
+        """Publish one walk's additive work and diagnostic metadata together."""
+        stack = getattr(_stats_local, "accounts", ())
+        if not stack:
+            self.add(nodes=visited, walks=1)
+            self.walked = visited
+            self.walked_type = value_type
+            return
+        account = stack[-1]
+        deltas = account.deltas
+        if deltas is None:
+            account.deltas = {"nodes": visited, "walks": 1}
+        else:
+            deltas["nodes"] = deltas.get("nodes", 0) + visited
+            deltas["walks"] = deltas.get("walks", 0) + 1
+        fields = account.fields
+        if fields is None:
+            account.fields = {"walked": visited, "walked_type": value_type}
+        else:
+            fields["walked"] = visited
+            fields["walked_type"] = value_type
+
     def __init__(self):
         self.nodes = 0
         self.tmp_normalized = 0
@@ -450,6 +472,7 @@ class _Stats:
 STATS = _Stats()
 # This is LDR's stable counter sink, not a remembered fact about user values.
 _add_stats = STATS.add
+_finish_stats = STATS.finish
 
 # A homogeneous list or tuple at least this long is encoded without a Python call per item.
 FAST_PATH_MIN = 32
@@ -1057,9 +1080,7 @@ def _compute_details(
     finally:
         if walk is not None:
             _stats_local.last_walk = (walk.visited, type(value))
-            _add_stats(nodes=walk.visited, walks=1)
-            STATS.walked = walk.visited
-            STATS.walked_type = type(value)
+            _finish_stats(walk.visited, type(value))
 
 
 # The Python oracle is fully defined before the bridge's load-time self-check.
