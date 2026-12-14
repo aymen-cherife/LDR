@@ -233,7 +233,7 @@ def _undo_changes(changes):
     # Rebuild order only after a failure, never on a successful walk.
     for change in reversed(changes):
         if change[0] == "stat_delta":
-            STATS.add(**{change[1]: -change[2]})
+            _add_stats(**{change[1]: -change[2]})
             continue
         if change[0] == "stat":
             object.__setattr__(STATS, change[1], change[2])
@@ -317,42 +317,138 @@ _stats_local = threading.local()
 _stats_lock = threading.RLock()
 
 
-class _Stats:
-    """Process-wide counters, read by the recorder to report cost and gaps."""
+_ADDITIVE_STATS = ("nodes", "walks", "tmp_normalized")
+_STAT_FIELDS = ("nodes", "tmp_normalized", "last_visited", "walks", "walked", "walked_type")
 
-    __slots__ = ("nodes", "tmp_normalized", "last_visited", "walks", "walked", "walked_type")
+
+class _Accounting:
+    _rollback_native = False
+    __slots__ = ("deltas", "fields", "normalized")
+
+    def __enter__(self):
+        self.deltas = None
+        self.fields = None
+        self.normalized = getattr(_stats_local, "normalized", 0)
+        stack = getattr(_stats_local, "accounts", None)
+        if stack is None:
+            stack = _stats_local.accounts = []
+        stack.append(self)
+        return self
+
+    def __exit__(self, kind, error, traceback):
+        stack = _stats_local.accounts
+        assert stack.pop() is self
+        if kind is not None and self._rollback_native and _native_failure_kind(kind):
+            _stats_local.normalized = self.normalized
+            return False
+        if not self.deltas and not self.fields:
+            return False
+        if stack:
+            parent = stack[-1]
+            if self.deltas:
+                if parent.deltas is None:
+                    parent.deltas = self.deltas.copy()
+                else:
+                    for name, delta in self.deltas.items():
+                        parent.deltas[name] = parent.deltas.get(name, 0) + delta
+            if self.fields:
+                if parent.fields is None:
+                    parent.fields = self.fields.copy()
+                else:
+                    parent.fields.update(self.fields)
+        else:
+            with _stats_lock:
+                if self.deltas:
+                    for name, delta in self.deltas.items():
+                        object.__setattr__(STATS, name, object.__getattribute__(STATS, name) + delta)
+                if self.fields:
+                    for name, value in self.fields.items():
+                        object.__setattr__(STATS, name, value)
+        return False
+
+
+class _NativeAccounting(_Accounting):
+    __slots__ = ()
+    _rollback_native = True
+
+
+class _Stats:
+    """Additive facts committed once by their owning walk."""
+    __slots__ = _STAT_FIELDS
+
+    def __getattribute__(self, name):
+        value = object.__getattribute__(self, name)
+        if name in _STAT_FIELDS:
+            stack = getattr(_stats_local, "accounts", ())
+            if name in _ADDITIVE_STATS:
+                for account in stack:
+                    if account.deltas:
+                        value += account.deltas.get(name, 0)
+            else:
+                for account in reversed(stack):
+                    if account.fields is not None and name in account.fields:
+                        return account.fields[name]
+        return value
 
     def __setattr__(self, name, value):
+        stack = getattr(_stats_local, "accounts", ())
+        if stack and name in _STAT_FIELDS:
+            if name in _ADDITIVE_STATS:
+                self.add(**{name: value - getattr(self, name)})
+            else:
+                account = stack[-1]
+                if account.fields is None:
+                    account.fields = {}
+                account.fields[name] = value
+            return
         with _stats_lock:
-            old = getattr(self, name, None)
-            stack = _undo_stack()
-            if name in ("nodes", "walks", "tmp_normalized") and old is not None:
-                delta = value - old
-                if name == "tmp_normalized":
-                    _stats_local.normalized = getattr(_stats_local, "normalized", 0) + delta
-                if stack:
-                    stack[-1].append(("stat_delta", name, delta))
-            elif stack and old is not None:
-                stack[-1].append(("stat", name, old))
-            object.__setattr__(self, name, value)
+            self._set_unlocked(name, value)
+
+    def _set_unlocked(self, name, value):
+        old = object.__getattribute__(self, name) if hasattr(self, name) else None
+        stack = _undo_stack()
+        if name in _ADDITIVE_STATS and old is not None:
+            delta = value - old
+            if name == "tmp_normalized":
+                _stats_local.normalized = getattr(_stats_local, "normalized", 0) + delta
+            if stack:
+                stack[-1].append(("stat_delta", name, delta))
+        elif stack and old is not None:
+            stack[-1].append(("stat", name, old))
+        object.__setattr__(self, name, value)
 
     def add(self, **deltas):
+        stack = getattr(_stats_local, "accounts", ())
+        if stack:
+            account = stack[-1]
+            for name, delta in deltas.items():
+                if not delta:
+                    continue
+                if name in _ADDITIVE_STATS:
+                    if account.deltas is None:
+                        account.deltas = {}
+                    account.deltas[name] = account.deltas.get(name, 0) + delta
+                    if name == "tmp_normalized":
+                        _stats_local.normalized = getattr(_stats_local, "normalized", 0) + delta
+                else:
+                    setattr(self, name, getattr(self, name) + delta)
+            return
         with _stats_lock:
             for name, delta in deltas.items():
-                setattr(self, name, getattr(self, name) + delta)
+                self._set_unlocked(name, object.__getattribute__(self, name) + delta)
 
-    def __init__(self) -> None:
+    def __init__(self):
         self.nodes = 0
         self.tmp_normalized = 0
         self.last_visited = 0
-        # The latest walk: how many there have been, its node count and the type of its value.
-        # The recorder reads them right after a fingerprint to log the size (batch 1).
         self.walks = 0
         self.walked = 0
         self.walked_type = None
 
 
 STATS = _Stats()
+# This is LDR's stable counter sink, not a remembered fact about user values.
+_add_stats = STATS.add
 
 # A homogeneous list or tuple at least this long is encoded without a Python call per item.
 FAST_PATH_MIN = 32
@@ -394,7 +490,7 @@ def normalize_temp_paths(text: str) -> str:
     if not any(hint in probe for hint in _TMP_HINTS):
         return text
     result, count = _TMP_RE.subn(_TMP_PLACEHOLDER, text)
-    STATS.add(tmp_normalized=count)
+    _add_stats(tmp_normalized=count)
     return result
 
 
@@ -830,6 +926,11 @@ def _record_native_failure(error, value):
     _native_failure_counts[key] = _native_failure_counts.get(key, 0) + 1
 
 
+def _native_failure_kind(kind):
+    return issubclass(kind, Exception) or (
+        type_label(kind) == "PanicException" and module_name(kind) == "pyo3_runtime")
+
+
 class _NativeReportedFailure(Exception):
     pass
 
@@ -850,11 +951,11 @@ class WalkResult(tuple):
     """The legacy token pair with metadata owned by this invocation."""
     def __new__(cls, token, immutable, visited=0, value_type=None, normalized=0):
         result = super().__new__(cls, (token, immutable))
-        result.visited = visited
-        result.value_type = value_type
-        result.normalized = normalized
-        result.status = token if token in STATUSES else "complete"
-        result.over_ceiling = is_sketch(token)
+        result.__dict__ = {
+            "visited": visited, "value_type": value_type, "normalized": normalized,
+            "status": token if token in STATUSES else "complete",
+            "over_ceiling": is_sketch(token),
+        }
         return result
 
 
@@ -863,6 +964,11 @@ def thread_normalized():
 
 
 def _fingerprint_details(value, budget, partial_ok, sketch=False):
+    with _Accounting():
+        return _owned_fingerprint_details(value, budget, partial_ok, sketch)
+
+
+def _owned_fingerprint_details(value, budget, partial_ok, sketch=False):
     before = thread_normalized()
     _stats_local.last_walk = (0, type(value))
     token, immutable = _compute_details(value, budget, partial_ok, sketch)
@@ -899,13 +1005,14 @@ def _compute_details(
             stack.append(changes)
             policy_before = _cache_policy
             try:
-                result = _native_reader.capture(value, budget, partial_ok)
-                if result["status"] == FAILED:
-                    raise _NativeReportedFailure("native reader returned failed")
+                with _NativeAccounting():
+                    result = _native_reader.capture(value, budget, partial_ok)
+                    if result["status"] == FAILED:
+                        raise _NativeReportedFailure("native reader returned failed")
             except BaseException as error:
                 stack.pop()
                 kind = type(error)
-                if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
+                if not _native_failure_kind(kind):
                     raise
                 _undo_changes(changes)
                 _cache_policy = policy_before
@@ -920,7 +1027,9 @@ def _compute_details(
                 if stack:
                     stack[-1].extend(changes)
             walk = _NativeWalkResult(result)
-            STATS.add(tmp_normalized=result["normalized"])
+            normalization_delta = result["normalized"]
+            if normalization_delta:
+                _add_stats(tmp_normalized=normalization_delta)
             if result["status"] != "complete":
                 raise _Stop(STATUSES[STATUSES.index(result["status"])])
             token = result["digest"]
@@ -947,7 +1056,7 @@ def _compute_details(
     finally:
         if walk is not None:
             _stats_local.last_walk = (walk.visited, type(value))
-            STATS.add(nodes=walk.visited, walks=1)
+            _add_stats(nodes=walk.visited, walks=1)
             STATS.walked = walk.visited
             STATS.walked_type = type(value)
 

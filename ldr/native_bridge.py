@@ -153,7 +153,7 @@ class Reader:
             return self.core.walk(value,partial_ok,(budget or fp.DEFAULT_BUDGET).max_nodes)
         finally:
             self.fallback.finish_inspection()
-            fp.STATS.add(tmp_normalized=normalized-fp.thread_normalized())
+            fp._add_stats(tmp_normalized=normalized-fp.thread_normalized())
     def capture(self,value,budget=None,partial_ok=True):
         self.refresh()
         normalized=fp.thread_normalized()
@@ -161,7 +161,9 @@ class Reader:
             return self.core.capture(value,partial_ok,(budget or fp.DEFAULT_BUDGET).max_nodes)
         finally:
             self.fallback.finish_inspection()
-            fp.STATS.add(tmp_normalized=normalized-fp.thread_normalized())
+            adjustment=normalized-fp.thread_normalized()
+            if adjustment:
+                fp._add_stats(tmp_normalized=adjustment)
     def stats(self):
         return self.core.stats()
 

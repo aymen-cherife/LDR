@@ -269,6 +269,14 @@ fresh even when the caller holds an older per-walk snapshot. Purely native
 values allocate no Python inspection cache. Fallback structural reads activate
 one lazily and discard it when the native call returns, including errors.
 
+Captured-value accounting remains private until its owning invocation returns or
+unwinds, preserving the work already performed by the Python reader.
+A nested native attempt owns separate counter deltas and cache undo records;
+failed native work is discarded before the Python retry. Successful nested
+accounting merges into its owner, which commits shared counters under one lock.
+Size rows still use the returned value's own metadata. Raw native diagnostic
+calls outside captured-value accounting retain their neutral shared counters.
+
 Failure disclosures read exception and value class labels through the same
 C-level type descriptors as structural inspection, without dispatching a
 program metaclass's attribute lookup. Exception message rendering and
