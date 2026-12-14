@@ -221,6 +221,10 @@ def select_reader(module=None):
 
 
 def _self_check(engine):
+    import sys
+    frame_values=engine.module._frame_arguments(sys._getframe(),('engine','_missing_frame_argument'))
+    if tuple(frame_values)!=('engine',) or frame_values['engine'] is not engine:
+        raise ValueError('self-check native frame arguments differ')
     observed=[]
     observer=engine.module._child_audit_filter(lambda event,args: observed.append((event,args)))
     observer('ldr.child_launch_probe',())

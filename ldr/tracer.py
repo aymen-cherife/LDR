@@ -15,6 +15,7 @@ from _thread import get_ident
 from threading import Lock, RLock, local
 from dataclasses import dataclass, field
 from itertools import count
+from types import FrameType
 from weakref import ref, WeakSet
 from time import perf_counter_ns
 
@@ -484,7 +485,12 @@ class Recorder:
         """Fingerprint each argument, reusing proven stable entry digests at exit."""
         walked = 0
         result: dict[str, str] = {}
-        locals_ = frame.f_locals
+        names, receiver = _code_arguments(code)
+        reader = _fingerprint_module._native_reader
+        if reader is not None and type(frame) is FrameType:
+            locals_ = reader.module._frame_arguments(frame, names)
+        else:
+            locals_ = frame.f_locals
         remember = entering and self.call_stream is not None
         policy = text_policy() if remember else None
         reusable = {}
@@ -495,7 +501,6 @@ class Recorder:
         saved_policy, saved_values = saved if saved is not None else (None, {})
         # A receiver that is the same object as the calling call's receiver is read by
         # that call (at its entry and exit), not again here. The first parameter only.
-        names, receiver = _code_arguments(code)
         skipped = None
         if remember:
             held = locals_.get(receiver) if receiver is not None else None

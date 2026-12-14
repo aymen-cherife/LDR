@@ -281,3 +281,11 @@ Failure disclosures read exception and value class labels through the same
 C-level type descriptors as structural inspection, without dispatching a
 program metaclass's attribute lookup. Exception message rendering and
 redaction retain their existing behavior.
+
+Native frame argument collection uses CPython PyFrame_GetVar on supported builds,
+without materializing f_locals for fingerprint-only collection. It owns an
+argument-only reference snapshot before any walk, unwraps closure cells through
+the interpreter API, and omits unbound names as the Python path does. Detail and
+state capture retain their existing operations and order. Unsupported readers
+and test frame stand-ins keep the Python collection path. The load self-check
+requires the native frame API before selecting it.

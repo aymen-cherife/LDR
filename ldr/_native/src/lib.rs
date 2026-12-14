@@ -1,5 +1,6 @@
 //! Native v2 signature reader and stateless per-call signature preparation.
 mod capture;
+mod frame;
 mod layout;
 mod policy;
 mod reader;
@@ -150,6 +151,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(_test_panic, module)?)?;
     module.add_class::<reader::ReaderCore>()?;
     module.add_function(wrap_pyfunction!(capture::prepare_call, module)?)?;
+    module.add_function(wrap_pyfunction!(frame::_frame_arguments, module)?)?;
     module.add_function(wrap_pyfunction!(numeric_walk, module)?)?;
     module.add_function(wrap_pyfunction!(unicode::unicode_payload, module)?)?;
     Ok(())
