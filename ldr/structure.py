@@ -9,6 +9,7 @@ anything while LDR records it.
 """
 
 from __future__ import annotations
+from builtins import id as _object_id
 
 import types
 from typing import Any, NamedTuple
@@ -82,7 +83,7 @@ def _namespace(cls):
         current = _inspections.current = ({}, {})
     if current is None:
         return _checked_namespace(cls)
-    key = id(cls)
+    key = _object_id(cls)
     entry = current[0].get(key)
     if entry is not None:
         return entry[1]
@@ -188,7 +189,7 @@ def _named_fields(value):
 
 
 def _discover(cls, mro, names):
-    key = id(cls)
+    key = _object_id(cls)
 
     def forget(owner):
         current = _readers.get(key)
@@ -211,7 +212,7 @@ def _discover(cls, mro, names):
                     private_name = type_label(klass)
                 stored = "_" + private_name.lstrip("_") + name
             descriptor = namespace.get(stored)
-            members.append((name, stored, id(descriptor), type(descriptor) is types.MemberDescriptorType))
+            members.append((name, stored, _object_id(descriptor), type(descriptor) is types.MemberDescriptorType))
         descriptor = namespace.get("__dict__")
         if dictionary is None and type(descriptor) is types.GetSetDescriptorType:
             dictionary = index
@@ -219,7 +220,7 @@ def _discover(cls, mro, names):
         if named_fields is None:
             named_fields = fields
         owners.append(_Owner(ref(klass, forget) if index == 0 else ref(klass), slots, private_name,
-                             tuple(members), id(descriptor), fields))
+                             tuple(members), _object_id(descriptor), fields))
 
     _, module, qualified = names
     reader = _Reader(tuple(owners), names, f"{module}.{qualified}", base, named_fields,
@@ -236,7 +237,7 @@ def _layout(cls):
         current = _inspections.current = ({}, {})
     if current is None:
         return _validated_layout(cls)
-    key = id(cls)
+    key = _object_id(cls)
     entry = current[1].get(key)
     if entry is not None:
         return entry[1]
@@ -247,7 +248,7 @@ def _layout(cls):
 
 def _validated_layout(cls):
     mro = _TYPE_MRO(cls)
-    reader = _readers.get(id(cls))
+    reader = _readers.get(_object_id(cls))
     names = _names(cls)
     if reader is not None and reader.names == names and len(reader.owners) == len(mro):
         namespaces = []
@@ -256,7 +257,7 @@ def _validated_layout(cls):
             slots = namespace.get("__slots__", _ABSENT)
             if (owner.owner() is not klass or
                     (slots is not owner.slots and _slots(slots) != owner.slots) or
-                    id(namespace.get("__dict__")) != owner.dictionary or
+                    _object_id(namespace.get("__dict__")) != owner.dictionary or
                     (owner.private_name is not None and type_label(klass) != owner.private_name) or
                     (reader.base is tuple and namespace.get("_fields") is not owner.named_fields
                      and _named_fields(namespace.get("_fields")) != owner.named_fields)):
@@ -359,7 +360,7 @@ def read(value: Any, *, include_unset: bool = False, unset_marker: Any = UNSET, 
                 # Preserve v1 handling for C owners and class objects.
                 for name, stored, original, member in owner.members:
                     descriptor = namespace.get(stored)
-                    if id(descriptor) != original:
+                    if _object_id(descriptor) != original:
                         replaced = True
                         member = type(descriptor) is types.MemberDescriptorType
                     if member:

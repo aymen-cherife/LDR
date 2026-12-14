@@ -22,7 +22,7 @@ from time import perf_counter_ns
 from contextlib import nullcontext
 
 from . import fingerprint as _fingerprint_module
-from .fingerprint import id, REDACTED, STATS, fingerprint, fingerprint_details, lifted as fingerprint_lifted
+from .fingerprint import _object_id, REDACTED, STATS, fingerprint, fingerprint_details, lifted as fingerprint_lifted
 from .node import Node, capture, capture_error, capture_state, is_secret_name, redact_source_line
 from .redact import redact, same_text_policy, text_policy
 from .structure import type_label
@@ -49,7 +49,7 @@ _argument_code_facts = {}
 
 def _code_arguments(code):
     """Immutable code facts only; never cache values read from a frame."""
-    key = id(code)
+    key = _object_id(code)
     saved = _argument_code_facts.get(key)
     if saved is not None and saved[0]() is code:
         return saved[1]
@@ -176,11 +176,11 @@ def _audit_child_launch(event, args):
     try:
         frame = sys._getframe(1)
         if event == "subprocess.Popen":
-            _launch_local.popen = (id(frame), frame.f_code)
+            _launch_local.popen = (_object_id(frame), frame.f_code)
         else:
             root = getattr(_launch_local, "popen", None)
             while frame is not None:
-                if root == (id(frame), frame.f_code):
+                if root == (_object_id(frame), frame.f_code):
                     return
                 frame = frame.f_back
         for recorder in list(_recorders):
@@ -494,7 +494,7 @@ class Recorder:
         remember = entering and self.call_stream is not None
         policy = text_policy() if remember else None
         reusable = {}
-        fid = id(frame)
+        fid = _object_id(frame)
         state = self._invocation(fid)
         saved = state.immutable
         state.immutable = None
@@ -507,7 +507,7 @@ class Recorder:
             if receiver is not None and held is not None:
                 parent_state = self._invocations.get(parent_fid) if parent_fid is not None else None
                 caller = parent_state.receiver if parent_state is not None else None
-                owner = (caller[1] if caller is not None and id(caller[0]) == parent_fid
+                owner = (caller[1] if caller is not None and _object_id(caller[0]) == parent_fid
                          else self._caller_receiver(frame))
                 skipped = held is owner
             else:
@@ -565,7 +565,7 @@ class Recorder:
         if self.call_stream is None:
             return
         role = "return" if name is None else "receiver" if name in _RECEIVERS else "argument"
-        state = self._invocation(id(frame))
+        state = self._invocation(_object_id(frame))
         if state.sizes is None:
             state.sizes = []
         state.sizes.append(
@@ -574,7 +574,7 @@ class Recorder:
 
     def _take_sizes(self, frame):
         """Move all walk rows into the call's atomic completed batch."""
-        state = self._invocations.get(id(frame))
+        state = self._invocations.get(_object_id(frame))
         if state is None or state.sizes is None:
             return ()
         rows, state.sizes = state.sizes, None
@@ -584,7 +584,7 @@ class Recorder:
         """The receiver of the nearest recorded call that is running this one, or None."""
         caller = frame.f_back
         while caller is not None:
-            state = self._invocations.get(id(caller))
+            state = self._invocations.get(_object_id(caller))
             known = state.receiver if state is not None else None
             if known is not None and known[0] is caller:
                 return known[1]
@@ -594,7 +594,7 @@ class Recorder:
     def _charge(self, code, spent: int) -> None:
         """Record this call phase's own fingerprint work against its function."""
         if spent and self.call_stream is not None:
-            entry = self._address_keys.get(id(code))
+            entry = self._address_keys.get(_object_id(code))
             identity = entry[1][1] if entry is not None else self._address_key(code)[1]
             self.call_stream.add_cost(identity, spent)
 
@@ -647,7 +647,7 @@ class Recorder:
             value = frame.f_locals[name]
             if type(value) not in (dict, list, set, bytearray):
                 continue
-            evidence[name] = (id(value), capture_state(value, name))
+            evidence[name] = (_object_id(value), capture_state(value, name))
         return evidence
 
     @staticmethod
@@ -658,7 +658,7 @@ class Recorder:
             if name not in frame.f_locals:
                 continue
             value = frame.f_locals[name]
-            if id(value) != object_id:
+            if _object_id(value) != object_id:
                 continue
             after = capture_state(value, name)
             if before != after:
@@ -688,13 +688,13 @@ class Recorder:
         return entry.__dict__.get("_segment", "") if isinstance(entry, Node) else ""
 
     def _address_key(self, code) -> tuple[int, str]:
-        entry = self._address_keys.get(id(code))
+        entry = self._address_keys.get(_object_id(code))
         if entry is not None:
             return entry[1]
         name = f"{self._source_id(code.co_filename)}:{code.co_qualname}"
         key = (self._function_ids.setdefault(name, next(self._function_sequence)), name)
         # Code equality ignores the source path. Keep the object to prevent ID reuse.
-        self._address_keys[id(code)] = (code, key)
+        self._address_keys[_object_id(code)] = (code, key)
         return key
 
     def _next_address(self, code, parent, key, name):
@@ -746,7 +746,7 @@ class Recorder:
             callsite=callsite,
             frame_id=frame_id,
         )
-        node.__dict__["_fid"] = id(frame)
+        node.__dict__["_fid"] = _object_id(frame)
         node.__dict__["_code"] = code
         node.__dict__["_mutable_argument_evidence"] = self._mutable_argument_evidence(
             code, frame
@@ -763,7 +763,7 @@ class Recorder:
     ) -> _Shadow:
         return _Shadow(
             code=code,
-            fid=id(frame),
+            fid=_object_id(frame),
             address=address,
             preserve_children=preserve_children,
         )
@@ -791,7 +791,7 @@ class Recorder:
     def _timing_parent(self, frame):
         caller = frame.f_back
         while caller is not None:
-            state = self._invocations.get(id(caller))
+            state = self._invocations.get(_object_id(caller))
             known = state.receiver if state is not None else None
             owned = (state is not None and state.frame is caller) or (known is not None and known[0] is caller)
             parent = state.timing if owned else None
@@ -808,7 +808,7 @@ class Recorder:
                 self.call_stream._invocation_owners = self._invocations
             if stack:
                 caller = frame.f_back
-                fid = id(caller)
+                fid = _object_id(caller)
                 parent_state = self._invocations.get(fid)
                 known = parent_state.receiver if parent_state is not None else None
                 if (caller is not None and known is not None and known[0] is caller
@@ -820,7 +820,7 @@ class Recorder:
         if parent is None or parent.active_since is None:
             parent = self._timing_parent(frame)
         timing.resume(at, parent)
-        state = self._invocation(id(frame))
+        state = self._invocation(_object_id(frame))
         state.timing = timing
         state.frame = frame
         if self.call_stream is None:
@@ -863,7 +863,7 @@ class Recorder:
                                deep=deep, detail=detail)
 
     def _finish_timing(self, frame, at):
-        state = self._invocations.get(id(frame))
+        state = self._invocations.get(_object_id(frame))
         timing = state.timing if state is not None else None
         if state is not None:
             state.timing = None
@@ -905,7 +905,7 @@ class Recorder:
 
         note(error, "remaining capture for this call")
         try:
-            fid = id(frame)
+            fid = _object_id(frame)
             stack = _stack.get()
             frames = []
             cursor = stack
@@ -975,10 +975,10 @@ class Recorder:
                 frame = sys._getframe(1)
             except Exception:
                 return
-            state = self._invocations.get(id(frame))
+            state = self._invocations.get(_object_id(frame))
             reference = state.generator if state is not None else None
             if reference is not None:
-                self._retire_generator(id(frame), reference)
+                self._retire_generator(_object_id(frame), reference)
             at = perf_counter_ns()
             stack = _stack.get()
             parent = stack[0] if stack else None
@@ -1040,7 +1040,7 @@ class Recorder:
         bindings = (
             (name, locals_[name]) for name in self._argument_names(code) if name in locals_
         )
-        self.boundaries.start(id(frame), module, code.co_qualname, site, bindings)
+        self.boundaries.start(_object_id(frame), module, code.co_qualname, site, bindings)
 
     @staticmethod
     def _state_locals(frame) -> dict[str, str]:
@@ -1106,7 +1106,7 @@ class Recorder:
             except Exception:
                 return
             if self.call_stream is not None and self.call_stream.store.capture_lines:
-                self.call_stream.record_line(id(frame), line_number)
+                self.call_stream.record_line(_object_id(frame), line_number)
             if code in self._deep_codes:
                 self.call_stream.record_deep(frame, line_number, "line")
             if self.focus_frame:
@@ -1120,7 +1120,7 @@ class Recorder:
     def _matching_stack(self, frame, suspend=False) -> tuple[tuple, Node | _Shadow, str | None] | None:
         stack = _stack.get()
         original = stack
-        fid = id(frame)
+        fid = _object_id(frame)
         while stack:
             saved, parent = stack
             entry = saved[0]
@@ -1135,7 +1135,7 @@ class Recorder:
         return None
 
     def _track_generator(self, frame):
-        fid = id(frame)
+        fid = _object_id(frame)
         state = self._invocation(fid)
         if state.generator is not None:
             return
@@ -1153,7 +1153,7 @@ class Recorder:
                     pending = _cleanup_local.pending = []
                 # Never mutate recorder dictionaries from a weakref callback:
                 # a signature walk may be iterating those very dictionaries.
-                pending.append((owner, fid, reference, get_ident(), id(origin), origin.f_lasti,
+                pending.append((owner, fid, reference, get_ident(), _object_id(origin), origin.f_lasti,
                                 _gc_epochs[-1] if _gc_epochs else None))
         state.generator = ref(generator, gone)
         self._generator_ids.add(fid)
@@ -1197,7 +1197,7 @@ class Recorder:
                     pass  # finalizers of this exact collection have completed
                 elif collected is not None:
                     continue
-                elif frame is None or id(frame) != origin:
+                elif frame is None or _object_id(frame) != origin:
                     continue
                 elif advanced and frame.f_lasti == instruction:
                     continue  # still inside a user weakref callback at the same opcode
@@ -1277,12 +1277,12 @@ class Recorder:
         try:
             return self._close_frame(code, frame, timing, error=error, return_value=return_value)
         finally:
-            self._release_frame(id(frame))
+            self._release_frame(_object_id(frame))
 
     def _close_frame(self, code, frame, timing, *, error=None, return_value=None):
         matched = self._matching_stack(frame)
         if matched is None:
-            state = self._invocations.get(id(frame))
+            state = self._invocations.get(_object_id(frame))
             if state is not None:
                 state.sizes = state.immutable = state.receiver = state.mutable = None
             return
@@ -1377,7 +1377,7 @@ class Recorder:
             if not self._in_scope(code.co_filename):
                 if self._skip(code) or not self._boundary_wanted(code):
                     return sys.monitoring.DISABLE
-                self.boundaries.close(id(sys._getframe(1)), retval)
+                self.boundaries.close(_object_id(sys._getframe(1)), retval)
                 return
             if self._skip(code):
                 return sys.monitoring.DISABLE
@@ -1400,7 +1400,7 @@ class Recorder:
                 frame = sys._getframe(1)
             except Exception:
                 return
-            state = self._invocations.get(id(frame))
+            state = self._invocations.get(_object_id(frame))
             timing = state.timing if state is not None else None
             if timing is not None:
                 timing.pause(perf_counter_ns())
@@ -1412,7 +1412,7 @@ class Recorder:
             if matched is None:
                 return
             parent_stack, entry, root = matched
-            state = self._invocation(id(frame))
+            state = self._invocation(_object_id(frame))
             state.suspended_entry = entry
             receiver, state.receiver = state.receiver, None
             if receiver is not None:
@@ -1452,7 +1452,7 @@ class Recorder:
             self._callback_failed(code, 'PY_THROW', error, sys._getframe(1))
 
     def _resumed(self, code, frame):
-        fid = id(frame)
+        fid = _object_id(frame)
         state = self._invocations.get(fid)
         if state is None:
             return
@@ -1482,7 +1482,7 @@ class Recorder:
             if not self._in_scope(code.co_filename):
                 # PY_UNWIND cannot be switched off per code object.
                 if self.boundaries is not None and self._boundary_code.get(code):
-                    self.boundaries.close(id(sys._getframe(1)), exc, raised=True)
+                    self.boundaries.close(_object_id(sys._getframe(1)), exc, raised=True)
                 return
             if self._skip(code):
                 return

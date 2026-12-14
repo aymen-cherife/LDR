@@ -39,7 +39,7 @@ class Fallback:
         if epoch!=self._type_epoch:
             self._type_names.clear()
             self._type_epoch=epoch
-        key=fp.id(kind)
+        key=fp._object_id(kind)
         found=self._type_names.get(key)
         if found is not None and found[0]() is kind:
             return found[1]

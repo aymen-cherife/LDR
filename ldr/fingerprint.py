@@ -10,7 +10,7 @@ can be compared for equality; any other status means "not compared" or
 """
 
 from __future__ import annotations
-from builtins import id
+from builtins import id as _object_id
 
 import abc
 import datetime
@@ -683,7 +683,7 @@ class _Walk:
             if not self.partial_ok:
                 raise _Stop(UNSUPPORTED)
             self.partial = True
-        marker = id(value)
+        marker = _object_id(value)
         if marker in self.active:
             out.update(b"@" + _u64(len(self.active) - self.active[marker]))
             return
@@ -751,7 +751,7 @@ class _Walk:
         out.update(tag + _u64(len(data)) + data)
 
     def _container(self, kind: type, value: Any, out: hashlib.blake2b):
-        marker = id(value)
+        marker = _object_id(value)
         if marker in self.active:
             # A cycle: refer to the ancestor by distance, not by address.
             out.update(b"@" + _u64(len(self.active) - self.active[marker]))
@@ -897,8 +897,8 @@ def fingerprint_details(
         if type(value) is tuple or type(value) is frozenset:
             # A deeply immutable value keeps its fingerprint between calls (see IDENTITY_LIMIT).
             _current_caches()
-            identity_key = ((id(value), partial_ok) if budget.max_nodes is None
-                            else (id(value), partial_ok, budget.max_nodes))
+            identity_key = ((_object_id(value), partial_ok) if budget.max_nodes is None
+                            else (_object_id(value), partial_ok, budget.max_nodes))
             entry = _identity_cache.get(identity_key)
             if entry is not None and entry[0] is value:  # the same object, not a reused id
                 return WalkResult(*entry[1])
@@ -1090,6 +1090,6 @@ _native_reader, _native_reason = _select_reader()
 # Internal graph identities use the same native pointer operation as the walk.
 # User calls to builtins.id and their audit events are never replaced.
 if _native_reader is not None:
-    id = _native_reader.module._identity
+    _object_id = _native_reader.module._identity
 from . import structure as _structure_module
-_structure_module.id = id
+_structure_module._object_id = _object_id

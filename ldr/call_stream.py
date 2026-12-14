@@ -13,7 +13,7 @@ from operator import itemgetter
 from . import call_capture
 from .boundary import BoundaryStream
 from .deep import Timeline
-from .fingerprint import id, PARTIAL_MARK, REDACTED, SKETCH_MARK, SKETCH_TYPES, STATS, is_digest, native_failures
+from .fingerprint import _object_id, PARTIAL_MARK, REDACTED, SKETCH_MARK, SKETCH_TYPES, STATS, is_digest, native_failures
 from . import previous as previous_runs
 from .node import capture
 from .sqlite_store import recording_failure
@@ -33,7 +33,7 @@ _completion_order = itemgetter(0)
 
 
 def _open_rows(stream):
-    key = id(stream)
+    key = _object_id(stream)
     def gone(reference):
         saved = _row_buffers.get(key)
         if saved is not None and saved[0] is reference:
@@ -43,7 +43,7 @@ def _open_rows(stream):
 
 def _own_rows(stream):
     """Register once per producer thread; subsequent publications stay inline."""
-    key = id(stream)
+    key = _object_id(stream)
     owned = getattr(_rows_local, 'owned', None)
     if owned is None:
         owned = _rows_local.owned = {}
@@ -201,7 +201,7 @@ class CallStream:
 
     def _collect_rows(self):
         """Merge stable producer prefixes while holding the existing stream lock."""
-        saved = _row_buffers.get(id(self))
+        saved = _row_buffers.get(_object_id(self))
         if saved is None:
             return
         ordered = []
@@ -238,11 +238,11 @@ class CallStream:
         return None
 
     def detail_for(self, frame):
-        entry = self.active.get(id(frame))
+        entry = self.active.get(_object_id(frame))
         return entry is not None and entry[7]
 
     def frame_address(self, frame):
-        entry = self.active.get(id(frame))
+        entry = self.active.get(_object_id(frame))
         return entry[2] if entry is not None else None
 
     def start(self, frame, frame_id, function, inputs, preview, parent_fid=None, *, deep=False, detail=True):
@@ -252,7 +252,7 @@ class CallStream:
             self.next_ordinal += 1
             if deep:
                 self.deep_started += 1
-                self.deep[id(frame)] = Timeline()
+                self.deep[_object_id(frame)] = Timeline()
             # Argument walks can run Python. Read active state at the original
             # point, under the same lock; never retain a stale parent entry.
             owners = self._invocation_owners
@@ -260,20 +260,20 @@ class CallStream:
             if parent is not None and owners is not None:
                 state = owners.get(parent_fid)
                 known = state.receiver if state is not None else None
-                if known is None or id(known[0]) != parent_fid:
+                if known is None or _object_id(known[0]) != parent_fid:
                     parent = None
             if parent is None:
                 caller = frame.f_back
                 while caller is not None and parent is None:
-                    state = owners.get(id(caller)) if owners is not None else None
+                    state = owners.get(_object_id(caller)) if owners is not None else None
                     known = state.receiver if state is not None else None
                     if owners is None or (known is not None and known[0] is caller):
-                        parent = self.active.get(id(caller))
+                        parent = self.active.get(_object_id(caller))
                     caller = caller.f_back
             evidence = None
             if detail:
                 evidence = self._argument_values(frame, inputs, "entry", preview or {})
-            self.active[id(frame)] = (
+            self.active[_object_id(frame)] = (
                 self.next_ordinal,
                 parent[0] if parent else None,
                 frame_id,
@@ -314,7 +314,7 @@ class CallStream:
 
     def record_deep(self, frame, next_line, event):
         with self.lock:
-            timeline = self.deep.get(id(frame))
+            timeline = self.deep.get(_object_id(frame))
             if timeline is None:
                 return
             if self.keeping_details:
@@ -322,7 +322,7 @@ class CallStream:
 
     def resume_deep(self, frame):
         with self.lock:
-            timeline = self.deep.get(id(frame))
+            timeline = self.deep.get(_object_id(frame))
             if timeline is not None:
                 timeline.line = frame.f_lineno
 
@@ -346,7 +346,7 @@ class CallStream:
                    and self.keeping_details):
                 self._batch_ready.notify_all()
                 self._batch_ready.wait()
-            entry = self.active.pop(id(frame), None)
+            entry = self.active.pop(_object_id(frame), None)
             if entry is None:
                 return
             ordinal, parent, _, function, inputs, preview, evidence, detail, lines = (
@@ -405,7 +405,7 @@ class CallStream:
                     {n: {"status": "mutated in call", "fingerprint": inputs[n]} for n in mutated}
                 )
             entry_metadata, data = evidence or ({}, [])
-            timeline = self.deep.pop(id(frame), None)
+            timeline = self.deep.pop(_object_id(frame), None)
             if timeline is not None:
                 self.deep_observed += timeline.observed
             if not (detail and self.keeping_details):
