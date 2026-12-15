@@ -139,7 +139,7 @@ CPython 3.13+ can close a suspended generator without a Python return/unwind eve
 
 Atomic JSON publication encodes each payload once and counts the actual ASCII bytes written. Machine facts replace the top-level status bytes in the owning canonical JSON file, preserving every other byte. Both writes use a temporary file, fsync and atomic replacement under the publication lock. The owning run ID is checked before a machine merge.
 
-Final JSON size is checked again after every result producer, including machine-fact merge. Publication mirrors below 30,000 characters carry summary.full_result (relative path and character count) plus counts for relocated parts. Full fields remain in runs/<id>/last.json. Result readers expand that owning file and verify its run ID before using it; previous SQLite run_sections references remain supported.
+Final JSON size is checked again after every result producer, including machine-fact merge. Publication mirrors below 30,000 characters carry summary.full_result (relative path and character count) plus counts for relocated parts. The owning runs/<id>/last.json retains inline fields and explicit section references. Result readers verify the run ID and reconstruct complete canonical content from one read-only SQLite snapshot; no old reference format is supported.
 
 Completed `ldr status` output includes the retained stdout and stderr logs in full.
 LDR result and disclosure lines cannot displace the program's own output from a fixed tail.
@@ -309,11 +309,27 @@ each hit checks its weak type identity; no class is kept alive by the snapshot.
 The snapshot ends with the walk. Mutable slot declarations are inspected again
 on the next walk, as with the Python reader’s per-walk inspection.
 
-Experimental branch only: `exp/native-recovery-sqlite-refs` replaces duplicate
-full-result sections with explicit SQLite references after all section writes
-succeed. `_experimental_sqlite_sections` records the owning run and section
-names; each replaced member is labelled `sqlite_section`. Loading reconstructs
-the original canonical result and rejects missing sections or a different run.
-Failed section storage retains the complete JSON file. This changes the file
-format and requires the SQLite database for those sections. It is a proposal,
-not approved for merging or release.
+## Full result sections
+
+The bounded preview and its selection of entries are unchanged. Large sections
+selected by `summarize` have one full copy in SQLite `run_sections`, keyed by run
+ID and section name. Only after every section write succeeds does the owning
+`runs/<id>/last.json` replace those sections with `{"sqlite_section":"NAME"}`
+and a `section_references` object. It names the run, the database relative to
+the owning file, each section's serialized character count, and the reader
+`ldr.store.read_result`. If any write fails, the owning file contains the
+complete JSON instead, and the preview states that fallback. There is no
+migration or reader for previous reference formats.
+
+`ldr.store.read_result(path)` accepts the bounded preview or owning file and
+returns the complete content. Canonical serialization uses
+`json.dumps(result, sort_keys=True, separators=(",", ":"))`, ASCII encoded; its
+bytes equal the previous complete writer's output for that run. Machine facts
+replace only the owning status. Incomplete-run publication preserves section
+references and never writes stub dictionaries back as section contents.
+
+Each read uses one read-only SQLite transaction and closes it after resolving
+all sections. A missing database, run, or section raises an explicit error
+naming the run ID; a preview is never returned as complete evidence. Retention
+deletes sections with their run. `summary.full_result.characters` measures
+the physical owning JSON file; referenced section counts are separate.

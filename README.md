@@ -40,8 +40,8 @@ LDR preserves the test runner's exit status and writes:
   characters. When a part of the result is too long (many frames, findings or
   suggestions) it keeps the first entries and a `summary` block says which parts
   were cut and how many entries each had. `summary.full_result` points to the
-  complete `.ldr/runs/<status.run_id>/last.json`, written before preview trimming.
-  SQLite `run_sections` copies remain available for existing readers.
+  owning `.ldr/runs/<status.run_id>/last.json`. Large sections are stored once
+  in SQLite; that file names their run, section, size, and LDR reader.
 - `.ldr/last.txt` — a compact human-readable trace
 - `.ldr/traces.sqlite3` — recorded call history keyed by `status.run_id` in the JSON result
 
@@ -288,7 +288,13 @@ Fork children disable inherited recording before using locks or transport and ne
 
 Generator and coroutine bookkeeping is released after close, unwind, garbage collection and recorder stop. Suspended receivers are weakly held so recording cannot keep a receiver-generator cycle alive. Unfinished record counts also include generators closed by CPython without a Python return/unwind monitoring event; these records have no invented return value.
 
-The final serialized last.json remains below 30,000 characters after machine facts merge. Oversized fields stay whole in the owning run result; summary.full_result gives its relative path and full serialized character count, and summary.moved names each relocated part with its character count. Each relocated value points to its JSON path in that file. LDR inspection, rerun and evaluation readers follow the reference automatically. The authoritative run file retains the complete payload before preview trimming, including when SQLite section copies are unavailable. Existing run_sections references remain readable.
+The final serialized last.json remains below 30,000 characters after machine facts merge. Its preview is unchanged; summary.full_result names the owning file and its physical character count. Large sections live once in SQLite run_sections; section_references in the owning file names the run, sections, serialized sizes, database, and reader. References are published only after all section writes succeed. If storage fails, the complete JSON is written instead and the preview states that fallback. Retention deletes sections with their run. Missing databases, pruned runs and missing sections produce an error naming the run ID, never an empty substitute. There is no migration or support for old reference formats.
+
+LDR's inspection and result readers resolve full content. To read the full result as canonical JSON through LDR without a new command or flag:
+
+```bash
+python -c 'import json,sys; from ldr.store import read_result; sys.stdout.write(json.dumps(read_result(".ldr/last.json"),sort_keys=True,separators=(",",":")))'
+```
 
 Signature format v3 never calls custom timezone methods while comparing
 values: nonstandard tzinfo is read as object state. LDR's own instances and

@@ -305,23 +305,31 @@ class Sink:
         json_path = Path(run.directory) / f"{name}.json"
         text_path = json_path.with_suffix(".txt")
         try:
-            from .store import read_result
-            payload = read_result(json_path)
+            from .store import _result_document, ResultUnavailable
+            with json_path.open(encoding="utf-8") as handle:
+                preview = json.load(handle)
+            payload, _ = _result_document(preview, str(json_path.parent))
+        except ResultUnavailable as error:
+            from .store import publication_error
+            return message + "\n" + publication_error(run.store.run_id, json_path, error)
         except (OSError, ValueError):
-            payload = {}
+            payload = preview = {}
         original = payload.get("status", {})
         if original.get("run_id") != run.store.run_id:
-            payload = {"status": status, "findings": [], "failures": []}
+            payload = preview = {"status": status, "findings": [], "failures": []}
             report = ""
         else:
             original.update(status)
+            preview["status"] = original
             try:
                 report = text_path.read_text(encoding="utf-8")
             except OSError:
                 report = ""
         try:
             from .store import publish_result
-            publication = publish_result(run.directory, name, message + "\n" + report, payload)
+            publication = publish_result(
+                run.directory, name, message + "\n" + report, preview,
+                full_payload=payload if payload is not preview else None)
             if publication:
                 message += "\n" + publication
         except OSError:

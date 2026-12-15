@@ -15,6 +15,7 @@ process (rule: only ``run`` executes code).
 from __future__ import annotations
 
 import json
+import sys
 import marshal
 import os
 import re
@@ -362,7 +363,10 @@ def _latest_status(ldr_dir: str) -> dict:
     try:
         from .store import read_result
         return read_result(os.path.join(ldr_dir, "rerun.json")).get("status", {})
-    except (OSError, ValueError):
+    except (OSError, ValueError) as error:
+        from .store import ResultUnavailable
+        if isinstance(error, ResultUnavailable):
+            print(str(error), file=sys.stderr)
         return {}
 
 

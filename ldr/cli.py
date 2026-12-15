@@ -337,7 +337,7 @@ def _restore_frame_shortcut(args, parser, ldr_dir: str) -> None:
     try:
         from .store import read_result
         payload = read_result(result_path)
-    except (FileNotFoundError, OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         parser.error(f"--frame-id requires a readable {result_path}: {exc}")
     frame = next(
         (
@@ -648,8 +648,10 @@ def _record_untraced_time(args, ldr_dir: str, key: str) -> int:
         previous = read_result(os.path.join(ldr_dir, "last.json")).get("status", {})
         if previous.get("invocation_key") == key:
             files = previous.get("files", {})
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as error:
+        from .store import ResultUnavailable
+        if isinstance(error, ResultUnavailable):
+            print(str(error), file=sys.stderr)
     slowdown_report.write_baseline(
         ldr_dir, key,
         {"seconds": seconds, "files": files, "python": platform.python_version(), "exit_code": code},
@@ -882,46 +884,44 @@ def _write_result(
     from .call_capture import capture_metadata
     payload = {**payload, **reader_metadata(), **capture_metadata()}
     short, sections = summarize(payload)
+    full = payload if sections else None
     if sections:
         stored = False
-        if store is not None:
+        saved = {}
+        if store is not None and payload.get("status", {}).get("run_id"):
             try:
                 for section_name, section in sections.items():
-                    store.save_section(section_name, json.dumps(section, separators=(",", ":"), default=str))
+                    encoded = json.dumps(section, separators=(",", ":"), default=str)
+                    try:
+                        store.save_section(section_name, encoded)
+                        saved[section_name] = {"characters": len(encoded)}
+                    finally:
+                        del encoded
                 stored = True
             except (OSError, sqlite3.Error):
                 pass
         short["summary"]["whole_in"]["stored"] = stored
-        if not stored:
-            short["summary"]["whole_in"]["note"] = "SQLite section copies could not be stored; the complete result is in summary.full_result.path"
+        if stored:
+            full = dict(payload)
+            for section_name in sections:
+                full[section_name] = {"sqlite_section": section_name}
+            full["section_references"] = {
+                "run_id": payload["status"]["run_id"],
+                "database": os.path.join("..", "..", "traces.sqlite3"),
+                "reader": "ldr.store.read_result",
+                "sections": saved,
+            }
+        else:
+            short["summary"]["whole_in"]["note"] = "SQLite sections could not be stored; the complete result is in summary.full_result.path"
     from .store import publish_result
-    full = payload if sections else None
-    # Experimental proposal only: saved sections have one authoritative copy.
-    if sections and stored:
-        full = dict(payload)
-        for section_name in sections:
-            full[section_name] = {"sqlite_section": section_name}
-        full["_experimental_sqlite_sections"] = {
-            "run_id": payload.get("status", {}).get("run_id"),
-            "names": sorted(sections),
-        }
     publish_result(ldr_dir, name, text, short, full_payload=full)
     return text_path, json_path
 
 
 def _whole_section(payload: dict[str, Any], name: str, ldr_dir: str):
-    """A part of the saved result in full: from SQLite when last.json holds only a cut of it."""
+    """Read one full result section, resolving only explicit current references."""
     from .store import expand_result
-    payload = expand_result(payload, ldr_dir)
-    whole = (payload.get("summary") or {}).get("whole_in") or {}
-    if name in whole.get("names", ()) and whole.get("run_id"):
-        try:
-            section = TraceStore.read_section(ldr_dir, whole["run_id"], name)
-        except (OSError, sqlite3.Error):
-            section = None
-        if section is not None:
-            return section
-    return payload.get(name)
+    return expand_result(payload, ldr_dir).get(name)
 
 
 def _print_result(text: str) -> None:

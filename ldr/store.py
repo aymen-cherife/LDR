@@ -309,29 +309,63 @@ def bounded_result(payload, directory, full_path):
     return short
 
 
-def expand_result(payload, directory):
+class ResultUnavailable(ValueError):
+    """An explicitly referenced result cannot be reconstructed in full."""
+
+
+def _result_document(payload, directory):
     reference = (payload.get("summary") or {}).get("full_result")
-    full = payload
-    if reference:
-        with open(os.path.join(directory, reference["path"]), encoding="utf-8") as handle:
+    if reference is None:
+        return payload, directory
+    run_id = payload.get("status", {}).get("run_id")
+    path = os.path.join(directory, reference["path"])
+    try:
+        with open(path, encoding="utf-8") as handle:
             full = json.load(handle)
-        if full.get("status", {}).get("run_id") != payload.get("status", {}).get("run_id"):
-            raise ValueError("full result belongs to another run")
-    sections = full.get("_experimental_sqlite_sections")
-    if sections is not None:
-        if sections.get("run_id") != full.get("status", {}).get("run_id"):
-            raise ValueError("result section reference belongs to another run")
-        from .sqlite_store import TraceStore
-        full = dict(full)
-        for name in sections["names"]:
-            value = TraceStore.read_section(directory, sections["run_id"], name)
-            if value is None:
-                raise ValueError(f"referenced result section {name!r} is unavailable")
-            full[name] = value
-        del full["_experimental_sqlite_sections"]
-    return full
+    except (OSError, ValueError) as error:
+        raise ResultUnavailable(f"Full result for run {run_id} is unavailable at {path}: {error}") from error
+    if full.get("status", {}).get("run_id") != run_id:
+        raise ResultUnavailable(f"Full result for run {run_id} belongs to another run")
+    return full, os.path.dirname(path)
+
+
+def expand_result(payload, directory):
+    """Reconstruct canonical content, or name the unavailable run and section."""
+    from contextlib import closing
+    from pathlib import Path
+    import sqlite3
+    full, document_directory = _result_document(payload, directory)
+    references = full.get("section_references")
+    if references is None:
+        return full
+    run_id = full.get("status", {}).get("run_id", "unknown")
+    if references.get("run_id") != run_id:
+        raise ResultUnavailable(f"Result section reference for run {run_id} belongs to another run")
+    path = Path(document_directory, references["database"]).resolve()
+    result = dict(full)
+    try:
+        # One read-only snapshot: retention cannot remove half of this result
+        # between section reads, and a missing database is never created.
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
+            connection.execute("BEGIN")
+            if connection.execute("SELECT 1 FROM runs WHERE id=?", (run_id,)).fetchone() is None:
+                raise ResultUnavailable(f"Full result for run {run_id} is unavailable: run is not present in {path}")
+            for name in references["sections"]:
+                if full.get(name) != {"sqlite_section": name}:
+                    raise ResultUnavailable(f"Full result for run {run_id} has an invalid section reference {name!r}")
+                row = connection.execute("SELECT payload FROM run_sections WHERE run_id=? AND name=?", (run_id, name)).fetchone()
+                if row is None:
+                    raise ResultUnavailable(f"Full result for run {run_id}: referenced section {name!r} is unavailable in {path}")
+                result[name] = json.loads(row[0])
+    except (OSError, sqlite3.Error, ValueError) as error:
+        if isinstance(error, ResultUnavailable):
+            raise
+        raise ResultUnavailable(f"Full result for run {run_id} is unavailable in {path}: {error}") from error
+    del result["section_references"]
+    return result
 
 
 def read_result(path):
+    """Read complete content from a bounded preview or a run-owned result."""
     with open(path, encoding="utf-8") as handle:
         return expand_result(json.load(handle), os.path.dirname(os.fspath(path)))
