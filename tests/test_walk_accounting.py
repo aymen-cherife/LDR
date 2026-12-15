@@ -1,4 +1,4 @@
-"""A captured walk publishes its accounting only after its attempt succeeds."""
+"""Captured walks own their metadata; native attempts publish accounting on success."""
 import hashlib
 import threading
 import pytest
@@ -6,7 +6,7 @@ from ldr import fingerprint as fp
 
 
 @pytest.mark.parametrize('native', [False, True])
-def test_one_accounting_commit_owns_all_walk_facts(monkeypatch, native):
+def test_walk_owns_metadata_and_commits_additive_facts_atomically(monkeypatch, native):
     class Complete:
         def capture(self, value, budget, partial_ok):
             walk = fp._Walk(budget, partial_ok)
@@ -18,10 +18,13 @@ def test_one_accounting_commit_owns_all_walk_facts(monkeypatch, native):
     actual = fp._stats_lock
     class Count:
         count = 0
+        snapshots = []
         def __enter__(self):
             self.count += 1
             return actual.__enter__()
-        def __exit__(self, *args): return actual.__exit__(*args)
+        def __exit__(self, *args):
+            self.snapshots.append((fp.STATS.nodes, fp.STATS.walks))
+            return actual.__exit__(*args)
         def _is_owned(self): return actual._is_owned()
     counted = Count()
     monkeypatch.setattr(fp, '_stats_lock', counted)
@@ -29,7 +32,10 @@ def test_one_accounting_commit_owns_all_walk_facts(monkeypatch, native):
     result = fp._fingerprint_details([1, 2], fp.Budget(), True)
     assert result.visited == 3
     assert (fp.STATS.nodes, fp.STATS.walks) == (before[0] + 3, before[1] + 1)
-    assert counted.count == 1
+    assert result.value_type is list and result.normalized == 0
+    assert all(pair in (before, (before[0] + 3, before[1] + 1)) for pair in counted.snapshots)
+    if native:
+        assert counted.count == 1
 
 
 def test_failed_attempt_is_never_published_to_another_thread(monkeypatch):
@@ -107,3 +113,18 @@ def test_native_system_exit_is_not_retried_or_treated_as_a_failure(monkeypatch):
     assert (fp.STATS.nodes, fp.STATS.walks, fp.STATS.tmp_normalized) == (
         before[0] + 5, before[1] + 1, before[2] + 2)
     assert fp.native_failures()['total'] == failures
+
+
+def test_python_reader_does_not_depend_on_native_accounting(monkeypatch):
+    monkeypatch.setattr(fp, '_native_reader', None)
+    value = [1, 2]
+    expected = fp._fingerprint_details(value, fp.Budget(), True)
+    class Unavailable:
+        def __enter__(self): raise AssertionError('native accounting entered by Python reader')
+        def __exit__(self, *args): raise AssertionError('native accounting exited by Python reader')
+    monkeypatch.setattr(fp, '_Accounting', Unavailable)
+    before = fp.STATS.nodes, fp.STATS.walks
+    observed = fp._fingerprint_details(value, fp.Budget(), True)
+    assert observed == expected
+    assert observed.visited == 3 and observed.value_type is list
+    assert (fp.STATS.nodes, fp.STATS.walks) == (before[0] + 3, before[1] + 1)

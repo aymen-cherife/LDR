@@ -269,8 +269,10 @@ fresh even when the caller holds an older per-walk snapshot. Purely native
 values allocate no Python inspection cache. Fallback structural reads activate
 one lazily and discard it when the native call returns, including errors.
 
-Captured-value accounting remains private until its owning invocation returns or
-unwinds, preserving the work already performed by the Python reader.
+Native captured-value accounting remains private until its owning invocation
+returns or unwinds. The Python-only reader keeps its locked additive counters
+and invocation-owned result metadata without entering the native rollback ledger.
+Work already performed by Python remains counted on interruption or allocation failure.
 A nested native attempt owns separate counter deltas and cache undo records;
 failed native work is discarded before the Python retry. Successful nested
 accounting merges into its owner, which commits shared counters under one lock.
