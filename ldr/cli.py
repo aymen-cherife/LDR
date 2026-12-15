@@ -898,7 +898,7 @@ def _write_result(
                     finally:
                         del encoded
                 stored = True
-            except (OSError, sqlite3.Error):
+            except (OSError, sqlite3.Error, EOFError):
                 pass
         short["summary"]["whole_in"]["stored"] = stored
         if stored:

@@ -64,13 +64,14 @@ def test_sections_are_stored_once_and_reconstruct_canonical_bytes(tmp_path, writ
     assert len((tmp_path/'last.json').read_text()) < 30_000
 
 
-def test_no_reference_is_published_until_every_section_write_succeeds(tmp_path, writer):
+@pytest.mark.parametrize("failure", [sqlite3.OperationalError("disk is full"), OSError("disk error"), EOFError("section connection closed")])
+def test_no_reference_is_published_until_every_section_write_succeeds(tmp_path, writer, failure):
     original = writer.save_section
     calls = []
     def save(name, text):
         calls.append(name)
         if len(calls) == 2:
-            raise sqlite3.OperationalError('disk is full')
+            raise failure
         original(name, text)
     with patch.object(writer, 'save_section', save):
         source, owned, document = published(tmp_path, writer)
