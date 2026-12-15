@@ -313,7 +313,7 @@ on the next walk, as with the Python reader’s per-walk inspection.
 
 The bounded preview and its selection of entries are unchanged. Large sections
 selected by `summarize` have one full copy in SQLite `run_sections`, keyed by run
-ID and section name. Only after every section write succeeds does the owning
+ID and section name. The supervisor acknowledges each committed section write. Only after every section write succeeds does the owning
 `runs/<id>/last.json` replace those sections with `{"sqlite_section":"NAME"}`
 and a `section_references` object. It names the run, the database relative to
 the owning file, each section's serialized character count, and the reader

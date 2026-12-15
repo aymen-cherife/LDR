@@ -116,15 +116,17 @@ class Sink:
                     run = self._run_for(message[1])
                 elif kind == "sync":
                     connection.send_bytes(marshal.dumps(("ok",)))
-                elif kind in ("reference", "comparison"):
+                elif kind in ("reference", "comparison", "section"):
                     try:
                         with run.write_lock:
                             if kind == "reference":
                                 result = run.store.comparison_snapshot(*message[1:])
-                            else:
+                            elif kind == "comparison":
                                 result = run.store.comparison_result(
                                     message[1], "write failed" if run.recording_failure else message[2]
                                 )
+                            else:
+                                result = run.store.save_section(*message[1:])
                         connection.send_bytes(marshal.dumps(("ok", result)))
                     except (OSError, sqlite3.Error) as exc:
                         connection.send_bytes(marshal.dumps(("read_error", capture_error(exc))))
@@ -169,8 +171,6 @@ class Sink:
                 store.finish_stream(worker, summary)
             elif kind == "environment":
                 store.save_environment(message[1])
-            elif kind == "section":
-                store.save_section(message[1], message[2])
             elif kind == "tests":
                 store.save_tests(message[1], message[2])
                 with run.lock:
@@ -456,7 +456,8 @@ class RemoteStore(TraceStore):
         self._send(("environment", record))
 
     def save_section(self, name, text):
-        self._send(("section", name, text))
+        # Result references must never get ahead of committed section contents.
+        self._send(("section", name, text), acknowledge=True)
 
     def save_tests(self, worker, rows):
         self._send(("tests", worker, list(rows)))

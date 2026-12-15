@@ -184,3 +184,55 @@ def test_concurrent_runs_keep_sections_and_machine_facts_with_their_owner(tmp_pa
         assert store.read_result(tmp_path/'last.json')['status']['run_id'] == other.run_id
     finally:
         other.close()
+
+
+def test_remote_section_write_waits_for_commit_and_raises_storage_errors(tmp_path):
+    from ldr.sink import RemoteStore
+    class Client:
+        def send(self, message):
+            pytest.fail('section publication must wait for a committed reply')
+        def request(self, message):
+            assert message == ('section', 'failures', '[]')
+            return ('read_error', 'disk full')
+    remote = RemoteStore(str(tmp_path/'traces.sqlite3'), 'r', 1000, 5)
+    remote._client = Client()
+    with pytest.raises(sqlite3.OperationalError, match='disk full'):
+        remote.save_section('failures', '[]')
+
+
+@pytest.mark.parametrize('fails', [False, True])
+def test_section_reply_follows_the_committed_write(tmp_path, writer, monkeypatch, fails):
+    import marshal
+    import threading
+    from types import SimpleNamespace
+    from ldr.sink import Sink
+    completed = []
+    original = writer.save_section
+    def save(name, text):
+        if fails:
+            raise sqlite3.OperationalError('disk full')
+        original(name, text)
+        completed.append(name)
+    monkeypatch.setattr(writer, 'save_section', save)
+    run = SimpleNamespace(store=writer, write_lock=threading.Lock())
+    sink = object.__new__(Sink)
+    monkeypatch.setattr(sink, '_run_for', lambda settings: run)
+    messages = iter([('attach', {}), ('section', 'failures', '[]')])
+    replies = []
+    class Connection:
+        def recv_bytes(self):
+            try:
+                return marshal.dumps(next(messages))
+            except StopIteration:
+                raise EOFError
+        def send_bytes(self, reply):
+            reply = marshal.loads(reply)
+            if not fails:
+                assert completed == ['failures']
+            replies.append(reply)
+        def close(self): pass
+    sink._serve(Connection())
+    if fails:
+        assert replies and replies[0][0] == 'read_error' and 'disk full' in replies[0][1]
+    else:
+        assert replies == [('ok', None)]
