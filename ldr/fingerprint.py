@@ -988,6 +988,8 @@ def thread_normalized():
 
 
 def _fingerprint_details(value, budget, partial_ok, sketch=False):
+    if _native_reader is None:
+        return _owned_fingerprint_details(value, budget, partial_ok, sketch)
     with _Accounting():
         return _owned_fingerprint_details(value, budget, partial_ok, sketch)
 
