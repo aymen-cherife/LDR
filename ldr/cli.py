@@ -5,12 +5,10 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import math
 import os
 import platform
 import runpy
 import shlex
-import signal
 import sqlite3
 import sys
 import time
@@ -25,7 +23,7 @@ from .sink import RemoteStore, sink_from_environment
 from .gitinfo import describe_commit, describe_outcome, git_state
 from .node import Node, capture_error, count_redacted
 from .redact import redact, redact_argv, register_argv_secrets
-from .render import render_inspection, render_run
+from .render import render_run
 from .store import (
     SCHEMA_VERSION,
     atomic_json,
@@ -48,10 +46,6 @@ _PACKAGE_ROOT_EXCLUDES = {
 }
 
 
-class _RunTimedOut(BaseException):
-    pass
-
-
 def _system_exit_code(code):
     return code if isinstance(code, int) else (0 if code is None else 1)
 
@@ -60,7 +54,6 @@ def _record(
     fn,
     scope: list[str],
     *,
-    timeout: float = 300,
     defer_start: bool = False,
     call_stream: CallStream | None = None,
     **kwargs,
@@ -72,28 +65,13 @@ def _record(
     recorder.crash_summary = ""
     recorder.escaped_exception = None
     recorder.runner_exception = None
-    previous_handler = None
-    alarm_enabled = timeout > 0 and hasattr(signal, "SIGALRM")
-
-    def expired(signum, frame):
-        raise _RunTimedOut(f"execution exceeded {timeout:g} seconds")
-
     if not defer_start:
         recorder.start()
     try:
-        if alarm_enabled:
-            previous_handler = signal.getsignal(signal.SIGALRM)
-            signal.signal(signal.SIGALRM, expired)
-            signal.setitimer(signal.ITIMER_REAL, timeout)
         try:
             fn(recorder)
         except SystemExit as exc:
             recorder.exit_code = _system_exit_code(exc.code)
-        except _RunTimedOut as exc:
-            recorder.crashed = True
-            recorder.exit_code = 124
-            recorder.crash_summary = f"LDRTimeout: {exc}"
-            recorder.escaped_exception = exc
         except KeyboardInterrupt:
             raise
         except BaseException as exc:
@@ -104,9 +82,6 @@ def _record(
             recorder.crash_summary = capture_error(exc)
             recorder.escaped_exception = exc
     finally:
-        if alarm_enabled:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-            signal.signal(signal.SIGALRM, previous_handler)
         recorder.stop()
     if recorder._forked:
         return recorder
@@ -140,17 +115,6 @@ def _entry_dirs(mode: str, target: str, rest: list[str] | None = None) -> list[s
     return directories
 
 
-def _infer_runner(target: str) -> str:
-    if "::" in target:
-        return "pytest"
-    file_part = target.split("::", 1)[0]
-    if file_part.endswith(".py"):
-        basename = os.path.basename(file_part)
-        normalized = file_part.replace("\\", "/")
-        if basename.startswith("test_") or "/tests/" in f"/{normalized}":
-            return "pytest"
-        return "run"
-    return "module"
 
 
 def _display_scope(paths: list[str], cwd: str) -> list[str]:
@@ -331,57 +295,6 @@ def _rerun_payload(
     }
 
 
-def _restore_frame_shortcut(args, parser, ldr_dir: str) -> None:
-    """Restore a broad invocation for ``ldr inspect --frame-id N``."""
-    result_path = os.path.join(ldr_dir, "last.json")
-    try:
-        from .store import read_result
-        payload = read_result(result_path)
-    except (OSError, ValueError) as exc:
-        parser.error(f"--frame-id requires a readable {result_path}: {exc}")
-    frame = next(
-        (
-            item for item in (_whole_section(payload, "frame_index", ldr_dir) or {}).get("frames", [])
-            if item.get("id") == args.frame_id
-        ),
-        None,
-    )
-    if frame is None:
-        parser.error(f"frame id {args.frame_id} is not present in {result_path}")
-    suggestion = next(
-        (
-            item for item in (_whole_section(payload, "suggestions", ldr_dir) or [])
-            if item.get("id") == args.frame_id
-        ),
-        None,
-    )
-    prior_inspection = payload.get("inspection", {})
-    repeated_selector = (
-        prior_inspection.get("requested_frame")
-        if prior_inspection.get("requested_id") == args.frame_id
-        else None
-    )
-    rerun = payload.get("rerun")
-    if not isinstance(rerun, dict) or not rerun.get("target"):
-        parser.error(
-            "the previous result predates frame-id reruns; run a fresh broad trace"
-        )
-    if any("<secret" in str(argument) for argument in rerun.get("arguments", [])):
-        parser.error(
-            "the previous run's arguments contained credentials that LDR redacted, so it "
-            "cannot rerun them; call inspect with the target, --frame and the real "
-            "arguments instead of --frame-id"
-        )
-    args.frame = (
-        suggestion.get("selector")
-        if suggestion
-        else repeated_selector or frame.get("frame_id")
-    )
-    args.target = rerun["target"]
-    args.rest = list(rerun.get("arguments", []))
-    args.only = list(rerun.get("scope", [])) or None
-    args.runner = rerun.get("runner", "auto")
-    args.project_root = rerun.get("project_root")
 
 
 def _find_previous(store) -> None:
@@ -931,140 +844,10 @@ def _print_result(text: str) -> None:
     print(text)
 
 
-def _render_call(run_id: str, address: str, detail: dict) -> str:
-    lines = [f"Run {run_id}", f"{address}"]
-    if detail.get("kept"):
-        lines.append("kept because: " + ", ".join(detail["kept"]))
-    if detail.get("detail_at") == "return":
-        lines.append("(read at return; an argument changed by the call is marked)")
-    for name, value in (detail.get("input_preview") or {}).items():
-        lines.append(f"  in  {name} = {value}")
-    if detail.get("error"):
-        lines.append(f"  raised {detail['error']}")
-    elif detail.get("output_preview") is not None:
-        lines.append(f"  returned {detail['output_preview']}")
-    return "\n".join(lines)
 
 
-def _show_saved(argv, ldr_dir):
-    parser = argparse.ArgumentParser(prog="ldr show")
-    parser.add_argument("frame", nargs="?", help="stored frame address, or omit to list frames")
-    parser.add_argument("--run-id", help="stored run ID (defaults to the latest run)")
-    parser.add_argument("--offset", type=int, default=0)
-    parser.add_argument("--limit", type=int, default=20)
-    parser.add_argument("--json", action="store_true")
-    parser.add_argument("--boundaries", action="store_true", help="list saved library calls")
-    parser.add_argument(
-        "--environment", action="store_true", help="show the run's recorded environment"
-    )
-    args = parser.parse_args(argv)
-    if not 0 <= args.offset < 2**63 or not 0 < args.limit < 2**63:
-        parser.error("--offset must be nonnegative and --limit must be positive SQLite integers")
-    if args.boundaries and args.environment:
-        parser.error("--boundaries and --environment show different evidence; pick one")
-    if (args.boundaries or args.environment) and args.frame is not None:
-        parser.error("--boundaries and --environment take no frame argument")
-    try:
-        if args.environment:
-            run_id, evidence = TraceStore.read_environment(ldr_dir, args.run_id)
-        elif args.boundaries:
-            run_id, evidence = TraceStore.read_boundaries(
-                ldr_dir, args.run_id, offset=args.offset, limit=args.limit
-            )
-        else:
-            run_id, evidence = TraceStore.read_deep(
-                ldr_dir, args.run_id, args.frame, offset=args.offset, limit=args.limit
-            )
-    except sqlite3.Error as exc:
-        print(f"Could not read saved capture ({capture_error(exc)}).", file=sys.stderr)
-        return 2
-    if run_id is None and (args.frame is not None or args.run_id is not None):
-        print("No matching saved run.", file=sys.stderr)
-        return 2
-    if args.environment and evidence is None:
-        print(
-            f"No environment was recorded for run {run_id}." if run_id else "No saved runs.",
-            file=sys.stderr,
-        )
-        return 2
-    if evidence is None and args.frame is not None and not (args.environment or args.boundaries):
-        # Not a deep capture: the call's own detail, if it kept any (rule 9).
-        state, detail = TraceStore.read_call(ldr_dir, run_id, args.frame)
-        if state == "kept":
-            if args.json:
-                print(json.dumps({"run_id": run_id, "call": detail}))
-            else:
-                print(_render_call(run_id, args.frame, detail))
-            return 0
-        if state == "not kept":
-            print(
-                f"Detail was not kept for {args.frame} in run {run_id}. "
-                f"To get it, rerun its test: ldr run --detail {args.frame}",
-                file=sys.stderr,
-            )
-            return 2
-    if evidence is None:
-        print(f"No saved deep capture for {args.frame} in run {run_id}.", file=sys.stderr)
-        return 2
-    if args.json:
-        key = (
-            "environment" if args.environment
-            else "boundaries" if args.boundaries
-            else ("frames" if args.frame is None else "frame")
-        )
-        print(json.dumps({"run_id": run_id, key: evidence}))
-        return 0
-    lines = [f"Run {run_id}" if run_id else "No saved runs."]
-    if args.environment:
-        python, system = evidence["python"], evidence["platform"]
-        lines.append(f"Python {python['version']} ({python['implementation']})")
-        lines.append(f"Platform: {system['system']} {system['release']} ({system['tag']})")
-        lines.append(f"Packages ({len(evidence['packages'])}):")
-        lines.extend(f"  {name} {version}" for name, version in evidence["packages"].items())
-        lines.append(
-            f"Environment variable names ({len(evidence['variables'])}); "
-            "values are never recorded:"
-        )
-        lines.append("  " + ", ".join(evidence["variables"]))
-    elif args.boundaries:
-        for call in evidence:
-            site = call["caller"]
-            lines.append(
-                f"{call['module']}.{call['function']} {call['outcome']} "
-                f"at {site['file']}:{site['line']}"
-            )
-            lines.extend(f"  {name} = {_show_value(value)}" for name, value in call["arguments"])
-            if not call["arguments_complete"]:
-                lines.append("  <some arguments omitted by the capture budget>")
-            result = call.get("result", call.get("exception"))
-            lines.append(f"  {call['outcome']} {_show_value(result)}")
-        if not evidence and run_id:
-            lines.append("No saved library calls on this page.")
-    elif args.frame is None:
-        lines.extend(
-            f"{frame['frame_id']}  ({frame['retained']}/{frame['observed']} snapshots)"
-            for frame in evidence
-        )
-        if not evidence and run_id:
-            lines.append("No deep captures on this page.")
-    else:
-        lines.append(
-            f"{args.frame}  ({evidence['retained']}/{evidence['observed']} snapshots)"
-        )
-        for step in evidence["steps"]:
-            lines.append(f"Step {step['step']}, line {step['line']} ({step['event']})")
-            for name, local in step["locals"]:
-                lines.append(f"  {name} = {_show_value(local)}")
-            if not step["locals_complete"]:
-                lines.append("  <some locals omitted by the capture budget>")
-    _print_result(_limit_text("\n".join(lines), max_lines=sys.maxsize))
-    return 0
 
 
-def _show_value(evidence):
-    if evidence["status"] == "complete":
-        return json.dumps(evidence["value"], ensure_ascii=False)
-    return f"<{evidence['status']}>"
 
 
 def main(argv=None) -> int:
@@ -1082,8 +865,6 @@ def main(argv=None) -> int:
     ldr_dir = os.path.join(initial_cwd, LDR_DIR)
     argv = list(sys.argv[1:] if argv is None else argv)
     launch_argv = list(argv)
-    if argv and argv[0] == "show":
-        return _show_saved(argv[1:], ldr_dir)
     if argv and argv[0] == "check_machine":
         from .machine import main as machine_main
 
@@ -1093,7 +874,6 @@ def main(argv=None) -> int:
 
         return status_main(argv[1:], ldr_dir)
     register_argv_secrets(argv)
-    timeout_requested = any(a == "--timeout" or a.startswith("--timeout=") for a in argv)
     passthrough: list[str] = []
     if "--" in argv:
         index = argv.index("--")
@@ -1103,34 +883,20 @@ def main(argv=None) -> int:
     argv = ["--deep=*" if a == "--deep" else "--full=*" if a == "--full" else a for a in argv]
     parser = argparse.ArgumentParser(prog="ldr")
     parser.add_argument("--version", action="version", version=f"ldr {__version__}")
-    parser.add_argument("mode", choices=["run", "pytest", "module", "inspect", "show", "status"])
+    parser.add_argument("mode", choices=["run", "status", "check_machine"])
     parser.add_argument("target", nargs="?")
-    parser.add_argument("rest", nargs="*")
-    parser.add_argument("--runner", choices=["auto", "run", "pytest", "module"], default="auto")
     parser.add_argument(
         "--only", nargs="+", default=None,
         help="paths to trace (default: inferred project root)",
     )
-    parser.add_argument("--project-root", help="stable source-identity root (normally inferred)")
     # An internal tool for LDR's developers: not in --help, the skill or the README.
     parser.add_argument("--untraced-time", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--fail-on-change", action="store_true")
-    parser.add_argument("--color", action="store_true")
-    parser.add_argument("--no-prune", action="store_true", help="disable trace pruning of the printed report")
     parser.add_argument(
         "--full", action="append", default=[], metavar="TEST",
         help="full capture: every call keeps detail, for the named pytest test; bare --full means everything",
     )
-    parser.add_argument("--max-lines", type=int, default=200)
-    parser.add_argument(
-        "--frame",
-        help="portable frame id, or a function selector ending in #*, for a focused re-run",
-    )
-    parser.add_argument(
-        "--frame-id",
-        type=int,
-        help="short frame id from the latest result; restores and reruns its invocation",
-    )
+
+
     parser.add_argument(
         "--deep", action="append", default=[], metavar="FUNCTION",
         help="save locals for a selected function, as --deep=FUNCTION (repeatable); bare --deep means every function",
@@ -1144,18 +910,9 @@ def main(argv=None) -> int:
         help="walk the values of this function in full, without the node ceiling (repeatable); "
              "everything else stays in normal mode",
     )
-    parser.add_argument(
-        "--detail", metavar="ADDRESS",
-        help="run: rerun the test that contains this call address, to keep its detail",
-    )
-    parser.add_argument("--timeout", type=float, default=300)
-    args, unknown = parser.parse_known_args(argv)
-    args.rest = list(args.rest) + unknown + passthrough
-    if args.max_lines < 20:
-        parser.error("--max-lines must be at least 20")
-    if not math.isfinite(args.timeout) or args.timeout < 0:
-        parser.error("--timeout must be a finite non-negative number")
 
+    args, unknown = parser.parse_known_args(argv)
+    args.rest = unknown + passthrough
     requested_mode = args.mode
     if args.deep and (
         requested_mode not in {"run", "pytest", "module"}
@@ -1173,41 +930,17 @@ def main(argv=None) -> int:
         or any(not all(part.isidentifier() for part in name.split(".")) for name in args.boundary)
     ):
         parser.error("--boundary requires a dotted module name and a recording command")
-    if args.frame_id is not None:
-        if requested_mode != "inspect":
-            parser.error("--frame-id is only valid with inspect")
-        if args.frame_id < 1:
-            parser.error("--frame-id must be a positive integer")
-        if args.target is not None or args.frame is not None or args.rest:
-            parser.error("inspect --frame-id does not accept a target, --frame, or arguments")
-        _restore_frame_shortcut(args, parser, ldr_dir)
-    elif args.detail:
-        if requested_mode != "run" or args.target is not None or args.rest:
-            parser.error("--detail is used as: ldr run --detail ADDRESS")
-        from . import rerun as rerun_detail
-
-        return rerun_detail.run_detail(
-            args.detail, ldr_dir, lambda child_argv, seed: run_in_child(child_argv, initial_cwd, seed)
-        )
-    elif args.target is None:
-        parser.error("target is required (or use inspect --frame-id N)")
-
-    if requested_mode == "inspect":
-        args.mode = _infer_runner(args.target) if args.runner == "auto" else args.runner
-    elif args.runner != "auto":
-        parser.error("--runner is only valid with inspect")
-    if requested_mode == "inspect":
-        if not args.frame:
-            parser.error("inspect requires --frame or --frame-id from a previous LDR result")
-    elif args.frame or args.frame_id is not None:
-        parser.error("--frame and --frame-id are only valid with inspect")
-
-    if args.project_root:
-        project_root = os.path.realpath(args.project_root)
-        if not os.path.isdir(project_root):
-            parser.error("--project-root must be an existing directory")
-    else:
-        project_root = _infer_project_root(args.mode, args.target, args.rest, initial_cwd)
+    if args.target is None:
+        parser.error("target is required")
+    from .project import detect_runner
+    try:
+        args.mode = detect_runner(args.target, args.rest)
+    except ValueError as exc:
+        parser.error(str(exc))
+    project_root = _infer_project_root(args.mode, args.target, args.rest, initial_cwd)
+    args.color = False
+    args.no_prune = False
+    args.max_lines = 200
     args.project_root = project_root
     args.initial_cwd = initial_cwd
 
@@ -1295,7 +1028,7 @@ def main(argv=None) -> int:
         "scope": [] if startup_failure else scope,
         "project_root": project_root,
         "display_root": initial_cwd,
-        "focus_frame": args.frame if requested_mode == "inspect" else None,
+        "focus_frame": None,
         "deep_functions": None if startup_failure else args.deep,
         "boundary_modules": None if startup_failure else args.boundary,
         "uncapped": args.uncap,
@@ -1363,7 +1096,6 @@ def main(argv=None) -> int:
     try:
         recorder = _record(
             go,
-            timeout=args.timeout,
             defer_start=args.mode == "pytest",
             call_stream=CallStream(store, "main") if store is not None else None,
             **recorder_options,
@@ -1686,81 +1418,6 @@ def main(argv=None) -> int:
             "The trace captured no frames from a detected production package. "
             f"Try: {command}"
         )
-    if requested_mode == "inspect":
-        inspected = [
-            node
-            for root in recorder.roots
-            for node in root.walk()
-            if (
-                f"{node.code_id}#" == args.frame[:-1]
-                if args.frame.endswith("#*")
-                else node.frame_id == args.frame
-            )
-        ]
-        frame_index_payload = _frame_index(recorder.roots)
-        display_scope = _display_scope(scope, initial_cwd)
-        inspected_frames = [node.to_dict() for node in inspected]
-        if store is not None:
-            try:
-                for frame in inspected_frames:
-                    frame["captured_values"] = store.frame_values(store.run_id, frame["frame_id"])
-            except sqlite3.Error:
-                scope_warnings.append("Could not read stored structural values for inspection.")
-        text = render_inspection(
-            inspected,
-            args.frame,
-            args.max_lines,
-            command_target=args.target,
-            scope=display_scope,
-            frame_index=frame_index_payload,
-        )
-        run_note = (
-            f"RUN STATUS: {'PASSED' if recorder.exit_code == 0 else 'FAILED'} "
-            f"(exit {recorder.exit_code})\n\n"
-        ) + redaction_note
-        if scope_warnings:
-            run_note += "SCOPE WARNING\n" + "\n".join(f"- {warning}" for warning in scope_warnings) + "\n\n"
-        status["timing"].update(
-            {
-                "postprocess_seconds": round(time.perf_counter() - execution_finished, 6),
-                "execution_finished_at": execution_finished_at,
-                "total_seconds": round(time.perf_counter() - total_started, 6),
-            }
-        )
-        run_note += (
-            "TIMING: "
-            f"execution={status['timing']['execution_seconds']:.3f}s "
-            f"postprocess={status['timing']['postprocess_seconds']:.3f}s "
-            f"total={status['timing']['total_seconds']:.3f}s\n\n"
-        )
-        text = _limit_text(run_note + text, args.max_lines)
-        payload = {
-            "schema_version": SCHEMA_VERSION,
-            "invocation": invocation,
-            "rerun": _rerun_payload(args, scope, initial_cwd, project_root),
-            "status": status,
-            "inspection": {
-                "requested_id": args.frame_id,
-                "requested_frame": args.frame,
-                "matched": bool(inspected),
-                "match_count": len(inspected),
-                "frames": inspected_frames,
-            },
-            "frame_index": frame_index_payload,
-            "findings": [],
-            "failures": _failure_payload(recorder.roots),
-        }
-        text_path, json_path = _write_result(text, payload, ldr_dir, store)
-        _print_result(text)
-        print(
-            f"\n[ldr] agent result: {os.path.relpath(json_path, initial_cwd)}; "
-            f"text: {os.path.relpath(text_path, initial_cwd)}",
-            file=sys.stderr,
-        )
-        if recorder.exit_code != 0:
-            return recorder.exit_code
-        return 0 if inspected else 2
-
     stream_changes = []
     if (compared := status.get("reference")) and not compared.get("error") and rerun_plan is None:
         stream_changes = list(compared["changed"])
@@ -1840,12 +1497,6 @@ def main(argv=None) -> int:
     else:
         note = "RUN STATUS: PASSED\n\n"
     note += redaction_note
-    if timeout_requested and not hasattr(signal, "SIGALRM"):
-        # Windows has no SIGALRM, so the in-process timeout cannot fire.
-        note += (
-            "WARNING: --timeout is not enforced on this platform (no SIGALRM); "
-            "a hung run will not be stopped.\n\n"
-        )
     if scope_warnings:
         note += "SCOPE WARNING\n" + "\n".join(f"- {warning}" for warning in scope_warnings) + "\n\n"
     status["timing"].update(
@@ -1903,8 +1554,6 @@ def main(argv=None) -> int:
     if recorder.exit_code != 0:
         return recorder.exit_code
     # Equal-in-readable-parts is stated, not failed: it is not a proven change.
-    if args.fail_on_change and stream_changes:
-        return 3
     return 0
 
 
