@@ -59,3 +59,47 @@ def infer_project_root(mode: str, target: str, rest: list[str], cwd: str) -> str
             # A markerless project may keep its source beside the test directory.
             fallback = cwd
         current = parent
+
+
+def detect_runner(target: str, arguments: list[str]) -> str:
+    """Resolve run's target without executing package initializers.
+
+    Directories, node ids and pytest-named files are pytest targets. Other
+    existing Python files are scripts, including helpers inside tests/.
+    """
+    from importlib.machinery import PathFinder
+
+    path = target.split('::', 1)[0]
+    if not os.path.exists(path):
+        if '::' in target or '/' in target or '\\' in target or target.endswith('.py'):
+            raise ValueError(f'target does not exist: {path}')
+        parts = target.split('.')
+        if not all(part.isidentifier() for part in parts):
+            raise ValueError(f'target not found: {target}')
+        search = None
+        for index in range(len(parts)):
+            name = '.'.join(parts[:index + 1])
+            spec = PathFinder.find_spec(name, search)
+            if spec is None:
+                raise ValueError(f'module not found: {target}')
+            search = spec.submodule_search_locations
+            if index + 1 < len(parts) and search is None:
+                raise ValueError(f'module not found: {target}')
+        return 'module'
+    if os.path.isdir(path) or '::' in target:
+        return 'pytest'
+    basename = os.path.basename(path)
+    if basename.startswith('test_') or basename.endswith('_test.py'):
+        return 'pytest'
+    # Several explicit test targets cannot silently turn a script into pytest.
+    for item in arguments:
+        if item.startswith('-'):
+            continue
+        candidate = item.split('::', 1)[0]
+        name = os.path.basename(candidate)
+        if os.path.exists(candidate) and (
+            os.path.isdir(candidate) or '::' in item
+            or name.startswith('test_') or name.endswith('_test.py')
+        ):
+            raise ValueError(f'ambiguous script and pytest targets: {target}, {item}')
+    return 'run'
