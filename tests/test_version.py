@@ -1,4 +1,4 @@
-"""One version, everywhere: schema 7 broke old snapshots, so this is 0.6.0."""
+"""One version everywhere, with explicit guidance for unsupported layouts."""
 
 import os
 import re
@@ -27,8 +27,10 @@ def test_version_is_0_6_0_and_consistent():
     assert "LDR 0.6.0" in read("README.md")
 
 
-def test_changelog_says_old_snapshots_must_be_rerecorded():
-    top = read("CHANGELOG.md").split("## 0.5.2")[0]
+def test_changelog_says_unsupported_layouts_must_be_rerecorded():
+    top = read("CHANGELOG.md")
     assert top.lstrip().startswith("# Changelog")
     assert "## 0.6.0" in top
     assert "schema 7" in top and "re-record" in top.lower()
+    assert "preserve" in top.lower() and "fresh `.ldr`" in top
+    assert "without conversion or deletion" in top
