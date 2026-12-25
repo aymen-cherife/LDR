@@ -1,7 +1,7 @@
 """Low-overhead function-boundary recording built on ``sys.monitoring``.
 
 The streaming recorder keeps lightweight live frames and writes completed calls
-in batches. Focused inspection can also build a tree.
+in batches. Only the escaping failure chain is kept as nodes.
 """
 
 from __future__ import annotations
