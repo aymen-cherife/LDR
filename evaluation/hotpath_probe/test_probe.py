@@ -33,7 +33,7 @@ def test_machine_check_finishes_before_recording(tmp_path, monkeypatch):
     from evaluation import overhead
 
     root = tmp_path / 'rich'
-    (root / '.ldr').mkdir(parents=True)
+    (root / '.ldr' / 'latest').mkdir(parents=True)
     (root / '.ldr' / 'latest/result.json').write_text(json.dumps({
         'status': {'timing': {'execution_seconds': 1}, 'recorded_nodes': 1},
     }))
