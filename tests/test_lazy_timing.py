@@ -16,7 +16,7 @@ def test_only_kept_calls_build_timing_dictionaries(tmp_path, monkeypatch, failur
     source += ' return n\n'
     exec(compile(source, str(tmp_path / 'program.py'), 'exec'), functions)
     store = TraceStore.start(tmp_path / '.ldr', {'runner': 'run', 'target': 'program.py'}, 1000, 30, first_calls=1)
-    recorder = Recorder([str(tmp_path)], project_root=str(tmp_path), build_tree=False)
+    recorder = Recorder([str(tmp_path)], project_root=str(tmp_path))
     recorder.call_stream = CallStream(store, 'main')
     snapshots = []
     original = CallTiming.snapshot

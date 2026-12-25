@@ -40,7 +40,7 @@ def launch(project, *args, env=None, expected_exit=0):
 
 
 def last_status(project):
-    return json.loads((project / ".ldr" / "last.json").read_bytes())["status"]
+    return json.loads((project / ".ldr" / "latest/result.json").read_bytes())["status"]
 
 
 def test_the_target_runs_in_a_child_of_the_ldr_process(tmp_path):

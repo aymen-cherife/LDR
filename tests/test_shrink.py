@@ -1,6 +1,5 @@
 """Batch 2, step 3: deleting old runs gives the disk space back. The deleted rows are removed
-and the file gets smaller (incremental auto-vacuum on new databases, one VACUUM that converts an
-old one)."""
+and current databases release free pages without converting older storage."""
 
 import os
 import sqlite3
@@ -82,17 +81,14 @@ def test_the_deleted_rows_are_gone_from_every_table(tmp_path):
     assert 0 < count(tmp_path, "call_records") < kept_before
 
 
-def test_an_old_database_without_auto_vacuum_is_converted_and_shrinks(tmp_path):
+def test_a_database_without_incremental_vacuum_is_not_converted(tmp_path):
     setup(tmp_path)
     with closing(sqlite3.connect(database(tmp_path))) as connection:
         connection.execute("PRAGMA auto_vacuum = NONE")
-        connection.execute("VACUUM")  # what a database made before this change looks like
+        connection.execute("VACUUM")
         assert connection.execute("PRAGMA auto_vacuum").fetchone() == (0,)
-    before = os.path.getsize(database(tmp_path))
-    previous.prune(str(tmp_path / ".ldr"), 1)
-    assert os.path.getsize(database(tmp_path)) < before * 0.6
-    with closing(sqlite3.connect(database(tmp_path))) as connection:
-        assert connection.execute("PRAGMA auto_vacuum").fetchone() == (2,)
+        assert previous.shrink(connection) is False
+        assert connection.execute("PRAGMA auto_vacuum").fetchone() == (0,)
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
 
 

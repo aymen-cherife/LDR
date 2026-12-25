@@ -126,13 +126,13 @@ def test_retention_captures_native_boundary_without_a_python_walk(tmp_path,monke
 def test_benchmark_disables_the_existing_timeout(tmp_path,monkeypatch):
     import sys,types,pytest
     bench=module()
-    traced=[sys.executable,'-m','ldr','pytest','tests/a.py','--']
+    traced=[sys.executable,'-m','ldr','run','tests/a.py','--']
     fake=types.SimpleNamespace(build=lambda *args:(tmp_path,None,traced),
         environment=lambda *args:{'PYTHONPATH':str(tmp_path)},clean=lambda *args:None)
     monkeypatch.setitem(sys.modules,'overhead',fake)
     class Observed(Exception): pass
     def run(command,**kwargs):
-        assert '--timeout=0' in command[:command.index('--')]
+        assert '--timeout=0' not in command[:command.index('--')]
         raise Observed
     monkeypatch.setattr(bench.processes,'run',run)
     with pytest.raises(Observed): bench.main()

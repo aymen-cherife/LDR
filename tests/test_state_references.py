@@ -89,8 +89,7 @@ def test_object_repeats_and_redaction_are_preserved():
 
 
 def test_all_state_readers_preserve_references():
-    from ldr.diff import diff_tree
-    from ldr.render import tree, render_diff, render_inspection
+    from ldr.render import tree
 
     shared = [42]
     text = capture_state([shared, shared])
@@ -98,8 +97,7 @@ def test_all_state_readers_preserve_references():
     new = Node("f", out=text, file="example.py", frame_id="f:1")
     new.state_steps = [{"line": 1, "statement": "value = changed", "changes": [
         {"name": "value", "before": "[]", "after": text}]}]
-    changes = diff_tree(old, new)
-    for output in ("\n".join(tree(new)), render_diff(changes), render_inspection([new], "f:1"), json.dumps(new.to_dict())):
+    for output in ("\n".join(tree(new)), json.dumps(new.to_dict())):
         assert "<same object as $[0]>" in output
 
 

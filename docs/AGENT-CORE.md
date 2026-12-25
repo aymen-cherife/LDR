@@ -68,7 +68,7 @@ its tests pass.
   bar to make something pass.
 - **No database question on the hot path.** Anything read while the program
   records is loaded into memory first. Writes go out in batches.
-- **Every run is announced**, including the rerun `ldr inspect` starts.
+- **Every run is announced**, including internal verified detail reruns.
 - **The program's exit code passes through unchanged.**
 - **Command lines and environment never touch disk.** Assume every byte LDR
   prints goes to a model provider.

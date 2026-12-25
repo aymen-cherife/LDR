@@ -69,8 +69,26 @@ def test_c1_{stage}():
     return common + '\nc1_same(3)\nc1_changed(7)\nc1_path()\nc1_incomparable("test-fixture")\n'
 
 
-def run_and_dump(name, fixture, checkout):
+def capture_other_checkout(checkout, work, name, root):
+    """Use that revision's own commands and result readers for a reference."""
+    checkout = Path(checkout).resolve()
+    provider = checkout / "evaluation" / "same_records.py"
+    if not provider.is_file():
+        raise FileNotFoundError(f"Selected checkout has no record gate: {provider}")
+    from ldr import processes
+    output = processes.check_output(
+        [sys.executable, str(provider), "--a", str(checkout), "--only", name, "--work", str(work)],
+        cwd=checkout, env=overhead.environment(checkout, root), text=True)
+    lines = output.splitlines()
+    if len(lines)>1:
+        print("\n".join(lines[:-1]), file=sys.stderr)
+    return json.loads(lines[-1])[name]
+
+
+def run_and_dump(name, fixture, checkout, work=None):
     root, _, traced = fixture
+    if work is not None and Path(checkout).resolve() != Path(__file__).resolve().parents[1]:
+        return capture_other_checkout(checkout, work, name, root)
     env = overhead.environment(Path(checkout).resolve(), root)
     env["PYTHONHASHSEED"] = "0"
     is_pytest = name in ("toolz", "attrs")
@@ -79,13 +97,6 @@ def run_and_dump(name, fixture, checkout):
         # The upstream suite samples randomness and hashes identity-based objects.
         # Use actual library code with deterministic inputs for byte-level comparison.
         traced = traced[:4] + [path.relative_to(root).as_posix()] + traced[traced.index("--"): ]
-    # A record-equivalence gate must finish reading its input, not hit the
-    # launcher's existing five-minute alarm. This is an existing CLI option.
-    if "--" in traced:
-        marker=traced.index("--")
-        traced=traced[:marker]+["--timeout=0"]+traced[marker:]
-    else:
-        traced=[*traced,"--timeout=0"]
     original = path.read_bytes() if path.exists() else None
     prefix = b"" if is_pytest else original
     overhead.clean(root)
@@ -371,21 +382,21 @@ def compare(name, before, after):
         counts = Counter(row[2] for row in side["verdicts"])
         print(json.dumps({"fixture": name, "checkout": key, "verdicts": {v: counts[v] for v in VERDICTS}}))
         valid &= all(counts[v] for v in VERDICTS)
-    if "last.json" in before and "last.json" in after:
-        left = before["last.json"].get("records", {}).get("status", {})
-        right = after["last.json"].get("records", {}).get("status", {})
-        for item in _summary_differences(left, right, "last.json.status"):
+    if "result.json" in before and "result.json" in after:
+        left = before["result.json"].get("records", {}).get("status", {})
+        right = after["result.json"].get("records", {}).get("status", {})
+        for item in _summary_differences(left, right, "result.json.status"):
             print(json.dumps({"fixture": name, "non_gating": item}, default=str))
     if "raw_tables" in before or "raw_tables" in after:
         if compare_raw_tables(name, before.get("raw_tables", {}), after.get("raw_tables", {})):
             return False
     for section in sorted(before.keys() | after.keys()):
-        if section == "raw_tables" or ("raw_tables" in before and (section in before["raw_tables"] or section == "last.json")):
+        if section == "raw_tables" or ("raw_tables" in before and (section in before["raw_tables"] or section == "result.json")):
             continue
         old, new = before.get(section), after.get(section)
         if old == new:
             continue
-        if section == "last.json" and old is not None and new is not None:
+        if section == "result.json" and old is not None and new is not None:
             old, new = result_body(name, old, new)
         elif isinstance(old, dict) and isinstance(new, dict):
             old, new = old.get("records", old), new.get("records", new)
@@ -418,9 +429,9 @@ def main() -> int:
     valid = True
     for name in args.only:
         fixture = overhead.build(Path(args.work), name)
-        before = saved[name] if saved else run_and_dump(name, fixture, args.a)
+        before = saved[name] if saved else run_and_dump(name, fixture, args.a, Path(args.work))
         if args.b:
-            after = run_and_dump(name, fixture, args.b)
+            after = run_and_dump(name, fixture, args.b, Path(args.work))
             valid &= compare(name, before, after)
         else:
             results[name] = before

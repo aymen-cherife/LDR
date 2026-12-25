@@ -19,8 +19,8 @@ def ldr(cwd, *args):
 
 def last(tmp_path):
     return (
-        (tmp_path / ".ldr" / "last.txt").read_text(),
-        json.loads((tmp_path / ".ldr" / "last.json").read_text()),
+        (tmp_path / ".ldr" / "latest/result.txt").read_text(),
+        json.loads((tmp_path / ".ldr" / "latest/result.json").read_text()),
     )
 
 
@@ -44,7 +44,7 @@ def test_zero_project_calls_prints_a_warning_and_the_fix(tmp_path):
     text, payload = last(tmp_path)
     assert "0 project call(s) recorded" in text
     assert "No calls from project code were recorded" in text
-    assert "--only" in text and "--project-root" in text
+    assert "--only" in text and "--project-root" not in text
     assert payload["scope"]["project_calls"] == 0
 
 
@@ -60,7 +60,7 @@ def pytest_layout_without_git(tmp_path):
 def test_pytest_without_git_warns_when_the_package_under_test_was_not_recorded(tmp_path):
     pytest_layout_without_git(tmp_path)
 
-    result = ldr(tmp_path, "pytest", "tests/test_calc.py", "--only", "tests")
+    result = ldr(tmp_path, "run", "tests/test_calc.py", "--only", "tests")
 
     assert result.returncode == 1
     text, _ = last(tmp_path)
@@ -71,7 +71,7 @@ def test_pytest_without_git_warns_when_the_package_under_test_was_not_recorded(t
 def test_pytest_without_git_records_a_package_without_init(tmp_path):
     pytest_layout_without_git(tmp_path)
 
-    result = ldr(tmp_path, "pytest", "tests/test_calc.py")
+    result = ldr(tmp_path, "run", "tests/test_calc.py")
 
     assert result.returncode == 1
     text, payload = last(tmp_path)

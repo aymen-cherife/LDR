@@ -102,7 +102,7 @@ def test_writer_handoff_between_threads_keeps_every_row(tmp_path):
     store.close()
 
 
-def test_legacy_size_rows_and_previous_run_remain_readable(tmp_path, monkeypatch):
+def test_old_size_layout_is_rejected_without_changing_evidence(tmp_path, monkeypatch):
     directory = tmp_path / '.ldr'
     directory.mkdir()
     with sqlite3.connect(directory / 'traces.sqlite3') as connection:
@@ -116,22 +116,11 @@ def test_legacy_size_rows_and_previous_run_remain_readable(tmp_path, monkeypatch
                             b'abcdefgh', marshal.dumps([('ret', '', 'a'*32)]), 'same'))
         connection.execute('INSERT INTO value_sizes VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                            ('old', 'main', 'app.py:f#1', 'exit', 'return', '', 'int', 1))
-    store = start(tmp_path)
-    snapshot = store.comparison_snapshot('old')
-    assert snapshot[0] == 'old' and 'app.py:f#1' in snapshot[1]
-    store.append_stream('main', [], [fingerprint(1)], [(1, 'exit', 'return', '', 'int', 1)])
-    store.build_lookup()
-    with store._connect() as connection:
-        old = sqlite_store.value_size_rows(connection, 'old')
-        new = sqlite_store.value_size_rows(connection, store.run_id)
-        assert old == new == [('main', 'app.py:f#1', 'exit', 'return', '', 'int', 1)]
-        assert connection.execute('PRAGMA integrity_check').fetchone() == ('ok',)
-    assert store.comparison_result({})['same'] == 1
-    from pathlib import Path
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'evaluation'))
-    from evaluation.same_records import raw_tables
-    assert raw_tables(tmp_path)['value_sizes']['rows'] == [list(new[0])]
-    store.close()
+    path = directory / 'traces.sqlite3'
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match='old database layout'):
+        start(tmp_path)
+    assert path.read_bytes() == before
 
 
 def test_walk_probe_keeps_call_paths_and_size_rows(tmp_path):
@@ -144,7 +133,7 @@ def test_walk_probe_keeps_call_paths_and_size_rows(tmp_path):
     output = tmp_path / 'walks'
     env = dict(os.environ, PYTHONHASHSEED='0', LDR_PROBE_OUT=str(output),
                PYTHONPATH=os.pathsep.join((str(repo/'evaluation/walk_probe'), str(repo))))
-    result = processes.run([sys.executable, '-m', 'ldr', 'run', 'app.py', '--timeout=0'],
+    result = processes.run([sys.executable, '-m', 'ldr', 'run', 'app.py'],
                            cwd=tmp_path, env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert 'Error in sitecustomize' not in result.stderr
@@ -172,7 +161,7 @@ def test_killed_process_keeps_database_integrity(tmp_path, victim):
         'for n in range(2500):\n f(n)\n'
         f'os.kill(os.get{("ppid" if victim == "supervisor" else "pid")}(), {kill})\n'
         'os._exit(17)\n')
-    result = processes.run([sys.executable, '-m', 'ldr', 'run', 'app.py', '--timeout=0'],
+    result = processes.run([sys.executable, '-m', 'ldr', 'run', 'app.py'],
                            cwd=tmp_path, env=dict(os.environ, PYTHONPATH=str(repo)),
                            capture_output=True, text=True)
     assert result.returncode != 0
@@ -185,25 +174,17 @@ def test_killed_process_keeps_database_integrity(tmp_path, victim):
         assert sqlite_store.value_size_rows(connection, run_id)
 
 
-@pytest.mark.parametrize('legacy', [False, True])
-def test_cleanup_deletes_every_present_size_representation(tmp_path, legacy):
+def test_cleanup_deletes_current_size_rows_with_their_run(tmp_path):
     from ldr import machine, previous
     with sqlite3.connect(tmp_path / 'cleanup.sqlite3') as connection:
         connection.executescript(sqlite_store.SCHEMA)
         connection.executemany('INSERT INTO runs VALUES (?, ?, ?, ?)',
             [('dead', 1, '{}', '{}'), ('keep', 2, '{}', '{}')])
-        if legacy:
-            connection.execute('CREATE TABLE value_sizes_legacy AS SELECT run_id,worker,CAST(ordinal AS TEXT) AS address,phase,role,name,type,nodes FROM value_sizes')
-            connection.executemany('INSERT INTO value_sizes_legacy VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                [(run, 'main', 'f#1', 'entry', 'argument', 'x', 'int', 1) for run in ['dead', 'keep']])
         machine.delete_rows(connection, ['dead'])
         assert connection.execute('SELECT id FROM runs').fetchall() == [('keep',)]
         tables = previous.run_tables(connection)
-        assert ('value_sizes_legacy' in tables) is legacy
         for table in tables:
             assert connection.execute(f'SELECT count(*) FROM {table} WHERE run_id=?', ('dead',)).fetchone() == (0,)
-        if legacy:
-            assert connection.execute('SELECT run_id FROM value_sizes_legacy').fetchall() == [('keep',)]
 
 
 def test_rollback_journal_is_selected_before_startup_can_write(tmp_path, monkeypatch):

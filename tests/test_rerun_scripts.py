@@ -1,4 +1,5 @@
-"""Close-list items 7 and 8: time-like differences, and --detail for plain scripts."""
+from evidence_readers import read_saved, detail_result
+"""Close-list items 7 and 8: time-like differences, and verified reruns of plain scripts."""
 
 import os
 import subprocess
@@ -69,11 +70,12 @@ def test_a_plain_script_is_rerun_whole_with_the_same_random_state_and_verified(t
     (tmp_path / "app.py").write_text(SCRIPT, encoding="utf-8")
     assert ldr(tmp_path, "run", "app.py").returncode == 0
     first = [line for line in (tmp_path / ".ldr" / "runs").glob("*/stdout.log")][0].read_text(errors="replace")
-    result = ldr(tmp_path, "run", "--detail", "app.py:work#20")
+    result = detail_result(tmp_path, "app.py:work#20")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "RERUN VERIFIED (the whole script)" in result.stdout and "side effect" not in result.stdout.lower()
-    shown = ldr(tmp_path, "show", "app.py:work#20")
-    assert shown.returncode == 0 and "in  n = 19" in shown.stdout
+    shown = read_saved(tmp_path, "app.py:work#20")
+    assert shown.returncode == 0
+    assert __import__("json").loads(shown.stdout)["call"]["input_preview"]["n"] == "19"
     # The rerun saw the same random numbers, so the program printed the same line.
     lucky = next(line for line in first.splitlines() if line.startswith("lucky"))
     assert lucky  # recorded in the first run; the rerun matched every call, lucky() included
@@ -82,7 +84,7 @@ def test_a_plain_script_is_rerun_whole_with_the_same_random_state_and_verified(t
 def test_a_script_whose_value_is_the_clock_says_the_difference_is_time_like(tmp_path):
     (tmp_path / "app.py").write_text(CLOCK, encoding="utf-8")
     assert ldr(tmp_path, "run", "app.py").returncode == 0
-    result = ldr(tmp_path, "run", "--detail", "app.py:work#10")
+    result = detail_result(tmp_path, "app.py:work#10")
     assert result.returncode == 5, result.stdout + result.stderr
     assert "time-like" in result.stdout and "clock" in result.stdout
     assert "ldr run app.py --full" in result.stdout

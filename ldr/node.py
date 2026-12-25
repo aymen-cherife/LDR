@@ -512,8 +512,7 @@ class Node:
     children: list[Node] = field(default_factory=list)
 
     # A portable invocation identity. Unlike CPython's frame id this is stable
-    # across an immediate re-run, so an agent can select one observed call for
-    # a focused inspection pass.
+    # across immediate runs, so stored evidence identifies the same invocation.
     frame_id: str = ""
 
     # Location and diagnostic bookkeeping are not timing behaviour.

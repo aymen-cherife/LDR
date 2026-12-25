@@ -62,7 +62,7 @@ if OUT and (PROGRAM or SUPERVISOR):
     if PROGRAM:
         from ldr import tracer, fingerprint, node, call_stream, native_bridge, value_capture
         from ldr.sink import RemoteStore, _Client
-        for name in ('_metadata', '_address_key', '_next_address', '_new_node', '_new_shadow',
+        for name in ('_metadata', '_address_key', '_next_address', '_new_shadow',
                      '_attach', '_start_capture', '_arguments', '_argument_fingerprints', '_mutable_argument_evidence',
                      '_caller_receiver', '_matching_stack', '_close',
                      '_timing_parent', '_finish_timing', '_charge'):

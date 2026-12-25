@@ -1,4 +1,4 @@
-"""Speed step 5: last.json is a summary under 30,000 characters; the rest stays in SQLite."""
+"""Speed step 5: result.json is a summary under 30,000 characters; the rest stays in SQLite."""
 
 import json
 import os
@@ -33,7 +33,7 @@ def many_functions(count):
 def test_a_large_result_is_cut_to_a_summary_and_kept_whole_in_sqlite(tmp_path):
     (tmp_path / "app.py").write_text(many_functions(300), encoding="utf-8")
     ldr(tmp_path, "run", "app.py")
-    text = (tmp_path / ".ldr" / "last.json").read_text(encoding="utf-8")
+    text = (tmp_path / ".ldr" / "latest/result.json").read_text(encoding="utf-8")
     assert len(text) < LIMIT
     result = json.loads(text)
     index = result["frame_index"]
@@ -53,7 +53,7 @@ def test_a_large_result_is_cut_to_a_summary_and_kept_whole_in_sqlite(tmp_path):
 def test_a_small_result_is_unchanged(tmp_path):
     (tmp_path / "app.py").write_text(many_functions(5), encoding="utf-8")
     ldr(tmp_path, "run", "app.py")
-    result = json.loads((tmp_path / ".ldr" / "last.json").read_text(encoding="utf-8"))
+    result = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text(encoding="utf-8"))
     assert "summary" not in result
     assert len(result["frame_index"]["frames"]) == 5
     with sqlite3.connect(tmp_path / ".ldr" / "traces.sqlite3") as connection:
@@ -63,8 +63,10 @@ def test_a_small_result_is_unchanged(tmp_path):
 def test_a_frame_beyond_the_summary_can_still_be_inspected_by_id(tmp_path):
     (tmp_path / "app.py").write_text(many_functions(300), encoding="utf-8")
     ldr(tmp_path, "run", "app.py")
-    result = ldr(tmp_path, "inspect", "--frame-id", "200")
-    assert "step_199" in result.stdout
+    from ldr.store import read_result
+    full = read_result(tmp_path/'.ldr/latest/result.json')
+    assert full['frame_index']['frames'][199]['function'] == 'step_199'
+    assert len(full['frame_index']['frames']) == 300
 
 
 def test_the_guard_halves_the_largest_list_until_it_fits_and_says_so():

@@ -1,7 +1,7 @@
 # Inspection ranking in LDR 0.5.2
 
 LDR's broad trace should answer a narrow agent question: **which observed
-invocation is worth one focused rerun?** It must not pretend that one failing
+invocation is worth one function-level deep recording?** It must not pretend that one failing
 execution proves where the defect is.
 
 ## Signals used
@@ -28,7 +28,7 @@ Calls of the same function are collapsed to their strongest invocation. LDR
 returns at most three suggestions and omits candidates more than 30 points
 behind the strongest one instead of filling the list with weak guesses. Every
 JSON suggestion contains the component evidence, score, portable frame id, and
-short id used by `ldr inspect --frame-id N`.
+short id included with the saved evidence address.
 
 The weights are product heuristics, not learned probabilities. They are kept
 small, explicit, deterministic, and covered by behavioral tests so benchmark
@@ -48,7 +48,7 @@ alias analysis or proof of defect.
   and selected local-state evidence; it does **not** compute a formal dynamic
   dependence graph or claim to return a dynamic slice.
 - [Cause transitions](https://doi.org/10.1145/1062455.1062522) motivates the
-  focused rerun's ordered local-state transitions. The paper compares failing
+  function-level deep recording's ordered local-state transitions. The paper compares failing
   and passing states; LDR's single-run ranking is deliberately weaker and does
   not call its transitions causal.
 - [Fault localization using textual similarities](https://arxiv.org/abs/1211.2858)
@@ -66,7 +66,7 @@ alias analysis or proof of defect.
 
 The agent may say that a frame is a strong next inspection because LDR observed
 it on the failed branch, near the failure, or mutating an input in place.
-It may not say that LDR proved that frame contains the bug. A focused state
+It may not say that LDR proved that frame contains the bug. A retained deep state
 transition is direct evidence of a value change at a statement; the causal
 interpretation still requires program semantics, source reading, and a normal
 regression test.
@@ -81,8 +81,7 @@ localization science.
 
 ## Stored state text and shared objects
 
-Focused local state and mutable-argument before/after evidence use the same
-complete, side-effect-free structural text renderer. Within one rendered value,
+Mutable-argument before/after evidence uses the complete structural text renderer. Deep snapshots use the typed local-value storage format. Within one rendered value,
 a container or object with children is expanded at its first occurrence. A later
 occurrence is written as `<same object as PATH>`; it refers to the full expansion,
 not to a shortened preview. Leaves and empty containers retain their old text.
@@ -139,7 +138,7 @@ CPython 3.13+ can close a suspended generator without a Python return/unwind eve
 
 Atomic JSON publication encodes each payload once and counts the actual ASCII bytes written. Machine facts replace the top-level status bytes in the owning canonical JSON file, preserving every other byte. Both writes use a temporary file, fsync and atomic replacement under the publication lock. The owning run ID is checked before a machine merge.
 
-Final JSON size is checked again after every result producer, including machine-fact merge. Publication mirrors below 30,000 characters carry summary.full_result (relative path and character count) plus counts for relocated parts. The owning runs/<id>/last.json retains inline fields and explicit section references. Result readers verify the run ID and reconstruct complete canonical content from one read-only SQLite snapshot; no old reference format is supported.
+Final JSON size is checked again after every result producer, including machine-fact merge. Publication mirrors below 30,000 characters carry summary.full_result (relative path and character count) plus counts for relocated parts. The owning runs/<id>/result.json retains inline fields and explicit section references. Result readers verify the run ID and reconstruct complete canonical content from one read-only SQLite snapshot; no old reference format is supported.
 
 Completed `ldr status` output includes the retained stdout and stderr logs in full.
 LDR result and disclosure lines cannot displace the program's own output from a fixed tail.
@@ -314,7 +313,7 @@ on the next walk, as with the Python reader’s per-walk inspection.
 The bounded preview and its selection of entries are unchanged. Large sections
 selected by `summarize` have one full copy in SQLite `run_sections`, keyed by run
 ID and section name. The supervisor acknowledges each committed section write. Only after every section write succeeds does the owning
-`runs/<id>/last.json` replace those sections with `{"sqlite_section":"NAME"}`
+`runs/<id>/result.json` replace those sections with `{"sqlite_section":"NAME"}`
 and a `section_references` object. It names the run, the database relative to
 the owning file, each section's serialized character count, and the reader
 `ldr.store.read_result`. If any write fails, the owning file contains the

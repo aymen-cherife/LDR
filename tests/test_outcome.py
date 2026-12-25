@@ -49,7 +49,7 @@ def test_a_failing_run_states_its_outcome_and_commit(tmp_path):
     result = ldr(tmp_path, "run", "m.py")
 
     assert "RUN STATUS: FAILED (exit 1)" in result.stdout and f"COMMIT: {head[:7]}" in result.stdout
-    status = json.loads((tmp_path / ".ldr" / "last.json").read_text())["status"]
+    status = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())["status"]
     assert status["commit"] == {"id": head, "dirty": False}
     assert status["exit_code"] == 1
 
@@ -62,7 +62,7 @@ def test_uncommitted_changes_are_stated_not_judged(tmp_path):
     result = ldr(tmp_path, "run", "m.py")
 
     assert f"COMMIT: {head[:7]} (uncommitted changes)" in result.stdout
-    assert json.loads((tmp_path / ".ldr" / "last.json").read_text())["status"]["commit"]["dirty"] is True
+    assert json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())["status"]["commit"]["dirty"] is True
 
 
 @needs_git
@@ -87,7 +87,7 @@ def test_without_git_the_commit_is_reported_as_none(tmp_path):
     result = ldr(tmp_path, "run", "m.py")
 
     assert "COMMIT: none (no git repository found)" in result.stdout
-    assert json.loads((tmp_path / ".ldr" / "last.json").read_text())["status"]["commit"] is None
+    assert json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())["status"]["commit"] is None
 
 
 def test_ldr_never_writes_to_git(tmp_path):

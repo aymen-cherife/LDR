@@ -76,10 +76,10 @@ if os.environ.get('LDR_RUN_CHILD')=='1':
  Recorder._in_scope=scope
 ''')
     def run(paths):
-        result=processes.run([sys.executable,'-m','ldr','run','app.py','--timeout=0'],cwd=tmp_path,
+        result=processes.run([sys.executable,'-m','ldr','run','app.py'],cwd=tmp_path,
             env=dict(os.environ,PYTHONHASHSEED='0',PYTHONPATH=os.pathsep.join(map(str,paths))),capture_output=True,text=True)
         assert result.returncode==0,result.stdout+result.stderr
-        return json.loads((tmp_path/'.ldr/last.json').read_text()), result.stdout
+        return json.loads((tmp_path/'.ldr/latest/result.json').read_text()), result.stdout
     first,_=run([hook,repo])
     assert first['status']['callback_failures']['total']==1
     second,text=run([repo])

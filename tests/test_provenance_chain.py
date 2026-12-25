@@ -30,7 +30,7 @@ if os.environ.get('LDR_RUN_CHILD')=='1':
   from ldr.cli import _write_result
   original=os.replace
   def replace(source,destination):
-   if os.path.abspath(destination)==os.path.join(os.getcwd(),'.ldr','last.json'):
+   if os.path.abspath(destination)==os.path.join(os.getcwd(),'.ldr','latest','result.json'):
     raise PermissionError('injected interrupted publication')
    return original(source,destination)
   os.replace=replace
@@ -40,7 +40,7 @@ if os.environ.get('LDR_RUN_CHILD')=='1':
 ''')
     active=[]
     def start(paths):
-        process=processes.Popen([sys.executable,'-m','ldr','run','app.py','--timeout=0'],cwd=tmp_path,
+        process=processes.Popen([sys.executable,'-m','ldr','run','app.py'],cwd=tmp_path,
             env=dict(os.environ,PYTHONHASHSEED='0',PYTHONPATH=os.pathsep.join(map(str,paths))),
             stdin=processes.subprocess.PIPE,stdout=processes.subprocess.PIPE,stderr=processes.subprocess.PIPE,text=True)
         active.append(process)
@@ -64,7 +64,7 @@ if os.environ.get('LDR_RUN_CHILD')=='1':
         second_out,second_err=finish(second,second_lines,7)
         assert 'interrupted publication' in second_err
         assert 'died' in second_out+second_err
-        owned=[read_result(tmp_path/'.ldr/runs'/run/'last.json') for run in (first_id,second_id)]
+        owned=[read_result(tmp_path/'.ldr/runs'/run/'result.json') for run in (first_id,second_id)]
         assert [item['status']['run_id'] for item in owned]==[first_id,second_id]
         dead=owned[1]['status']
         assert dead['died']
@@ -75,9 +75,9 @@ if os.environ.get('LDR_RUN_CHILD')=='1':
             assert payload['status']['machine']['facts']['cpu_window']['program']['identity']==state['program_identity']
         third,third_lines=start([repo]);third_id=all_runs()[-1]
         third_out,_=finish(third,third_lines,0)
-        latest=read_result(tmp_path/'.ldr/last.json')
+        latest=read_result(tmp_path/'.ldr/latest/result.json')
         assert latest['status']['run_id']==third_id
-        assert json.loads((tmp_path/'.ldr/latest/last.json').read_text())['run_id']==third_id
+        assert json.loads((tmp_path/'.ldr/latest/result.json').read_text())['status']['run_id']==third_id
         reference=latest['status']['reference']
         assert reference['run_id']==second_id
         assert reference['new']==reference['different']==reference['missing']==0

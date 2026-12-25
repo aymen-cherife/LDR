@@ -80,7 +80,7 @@ def test_a_killed_child_keeps_everything_received_and_the_run_says_where_it_died
     count, status = stored(tmp_path)
     assert 5000 - status["missing_at_most"] <= count <= 5000
     assert status["died"] is True and status["died_at"].startswith("app.py:f#")
-    assert json.loads((tmp_path / ".ldr" / "last.json").read_bytes())["status"]["died"] is True
+    assert json.loads((tmp_path / ".ldr" / "latest/result.json").read_bytes())["status"]["died"] is True
 
 
 def test_a_hung_child_that_is_killed_loses_at_most_the_last_tenth_of_a_second(tmp_path):
@@ -137,10 +137,10 @@ def test_a_failed_batch_preserves_and_reports_the_last_committed_call(tmp_path, 
 
     message = sink._finish_incomplete(run, 0)
     assert all(text in message for text in ("disk full", "1 call(s)", "work#1", "bytes free", "ldr check_machine"))
-    result = json.loads((tmp_path / "last.json").read_text())
+    result = json.loads((tmp_path / "latest/result.json").read_text())
     assert result["status"]["incomplete"] == failure
     assert result["status"]["exit_code"] == 0
-    assert message in (tmp_path / "last.txt").read_text()
+    assert message in (tmp_path / "latest/result.txt").read_text()
 
 
 def test_detached_run_reports_a_recording_failure_without_changing_target_exit(tmp_path):
@@ -177,7 +177,7 @@ def test_detached_run_reports_a_recording_failure_without_changing_target_exit(t
     assert result.returncode == 7, result.stdout + result.stderr
     assert "RECORDING INCOMPLETE" in result.stdout + result.stderr
     assert "fixture disk full" in result.stdout + result.stderr
-    status = json.loads((tmp_path / ".ldr/last.json").read_text())["status"]
+    status = json.loads((tmp_path / ".ldr/latest/result.json").read_text())["status"]
     assert status["incomplete"]["calls_recorded"] == 1
     assert status["incomplete"]["last_address"] == "app.py:work#1"
     assert status["exit_code"] == 7

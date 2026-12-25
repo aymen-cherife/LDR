@@ -35,10 +35,10 @@ def test_record_gate_disables_the_existing_timeout(tmp_path,monkeypatch):
     monkeypatch.setattr(same_records.overhead,'timed',lambda command,*args:calls.append(command))
     monkeypatch.setattr(same_records,'dump',lambda *args,**kw:{})
     monkeypatch.setattr(same_records,'raw_tables',lambda *args:{})
-    traced=[sys.executable,'-m','ldr','pytest','tests/upstream.py','--','-p','no:cacheprovider']
+    traced=[sys.executable,'-m','ldr','run','tests/upstream.py','--','-p','no:cacheprovider']
     same_records.run_and_dump('attrs',(tmp_path,None,traced),tmp_path)
     assert len(calls)==2
-    assert all('--timeout=0' in command[:command.index('--')] for command in calls)
+    assert all('--timeout=0' not in command[:command.index('--')] for command in calls)
 
 
 def test_raw_comparison_rejects_marshal_reference_flag_differences():
@@ -196,3 +196,18 @@ def test_legacy_call_clock_values_are_counted_without_masking_evidence():
     assert left == right
     assert counts['calls.payload.ms'] == 2
     assert left != same_records._without_clocks('calls', 'payload', after.replace(b'"x"', b'"y"'), {})
+
+
+def test_reference_capture_uses_the_reference_checkout_tool(tmp_path):
+    import sys
+    sys.path.insert(0,str(Path(__file__).parents[1]/"evaluation"))
+    import same_records
+    import json
+    checkout = tmp_path/'reference'
+    (checkout/'evaluation').mkdir(parents=True)
+    (checkout/'evaluation/same_records.py').write_text(
+        'import json,sys\n'
+        'assert sys.argv[1] == "--a"\n'
+        'name=sys.argv[sys.argv.index("--only")+1]\n'
+        'print(json.dumps({name:{"owner":"reference tool"}}))\n')
+    assert same_records.capture_other_checkout(checkout, tmp_path, 'orders', tmp_path) == {'owner':'reference tool'}

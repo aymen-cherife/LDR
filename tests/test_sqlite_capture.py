@@ -1,3 +1,4 @@
+from evidence_readers import read_saved, detail_result
 """Exercise the trace store through LDR's normal CLI."""
 
 import json
@@ -73,7 +74,7 @@ def test_console_encoding_preserves_run_result_and_utf8_report(tmp_path, monkeyp
     result = invoke(tmp_path, "run", "app.py")
     assert result.returncode == 0, result.stderr
     assert "\\u2603" in result.stdout
-    assert "\u2603" in (tmp_path / ".ldr" / "last.txt").read_text(encoding="utf-8")
+    assert "\u2603" in (tmp_path / ".ldr" / "latest/result.txt").read_text(encoding="utf-8")
 
 
 def test_exit_fingerprints_respect_mutation_rebinding_and_redaction_refresh(tmp_path):
@@ -135,26 +136,26 @@ def test_deep_capture_reads_saved_loop_locals_without_running_target(tmp_path, m
     assert result.returncode == 0, result.stdout + result.stderr
     result = invoke(
         tmp_path, "run", "app.py", "--deep=app.py:target",
-        "--fail-on-change", "--", "--token", "qzx-8841-argv",
+        "--", "--token", "qzx-8841-argv",
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    report = json.loads((tmp_path / ".ldr" / "last.json").read_text())
+    report = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())
     status = report["status"]["deep_capture"]
     assert status["observed"] == status["retained"]
     assert status["matched"] == status["frames"] == 1
     run_id = report["status"]["run_id"]
     (tmp_path / "app.py").unlink()
-    frames = json.loads(invoke(tmp_path, "show", "--json", "--run-id", run_id).stdout)["frames"]
+    frames = json.loads(read_saved(tmp_path, run_id=run_id).stdout)["frames"]
     frame_id = frames[0]["frame_id"]
     assert frame_id == "app.py:target#1"
-    steps = json.loads(invoke(tmp_path, "show", frame_id, "--json").stdout)["frame"]["steps"]
+    steps = json.loads(read_saved(tmp_path, frame_id).stdout)["frame"]["steps"]
     loop = [dict(step["locals"]) for step in steps if step["line"] == 9]
     assert [locals_["data"]["value"] for locals_ in loop] == [[0], [0, 1]]
     assert loop[0]["blob"] == loop[0]["api_key"] == {"status": "redacted"}
     assert loop[0]["flag"] == {"status": "redacted"}
     assert "n" not in dict(steps[-1]["locals"])
     assert steps[-1]["event"] == "return"
-    page = invoke(tmp_path, "show", frame_id, "--json", "--offset", "1", "--limit", "1")
+    page = read_saved(tmp_path, frame_id, offset=int("1"), limit=int("1"))
     assert json.loads(page.stdout)["frame"]["steps"] == steps[1:2]
     database = (tmp_path / ".ldr" / "traces.sqlite3").read_bytes()
     assert secret.encode() not in database
@@ -173,7 +174,7 @@ def test_deep_capture_marks_yield_continuation_and_unwind(tmp_path):
     )
     result = invoke(tmp_path, "run", "app.py", "--deep=gen")
     assert result.returncode == 1, result.stdout + result.stderr
-    shown = invoke(tmp_path, "show", "app.py:gen#1", "--json")
+    shown = read_saved(tmp_path, "app.py:gen#1")
     steps = json.loads(shown.stdout)["frame"]["steps"]
     assert [(step["line"], step["event"]) for step in steps] == [
         (2, "yield"), (2, "line"), (3, "unwind"),
@@ -194,9 +195,9 @@ def test_deep_capture_keeps_all_snapshots_across_workers(tmp_path):
         "def test_one():\n    assert target(1) == 1\n"
         "def test_two():\n    assert target(2) == 2\n"
     )
-    result = invoke(tmp_path, "pytest", "test_calc.py", "--deep=target", "--", "-n", "2")
+    result = invoke(tmp_path, "run", "test_calc.py", "--deep=target", "--", "-n", "2")
     assert result.returncode == 0, result.stdout + result.stderr
-    report = json.loads((tmp_path / ".ldr" / "last.json").read_text())
+    report = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())
     status = report["status"]["deep_capture"]
     assert status["matched"] == status["frames"] == 2
     assert status["observed"] == 2
@@ -222,13 +223,13 @@ def test_structural_values_explain_a_change_outside_the_preview(tmp_path):
     first = invoke(tmp_path, "run", "app.py")
     assert first.returncode == 0, first.stdout + first.stderr
     program.write_text(template.format(changed=9))
-    compared = invoke(tmp_path, "run", "app.py", "--fail-on-change")
-    assert compared.returncode == 3, compared.stdout + compared.stderr
+    compared = invoke(tmp_path, "run", "app.py")
+    assert compared.returncode == 0, compared.stdout + compared.stderr
 
-    inspected = invoke(tmp_path, "inspect", "--frame-id", "1")
-    assert inspected.returncode == 0, inspected.stdout + inspected.stderr
-    output = json.loads((tmp_path / ".ldr/last.json").read_text())
-    values = output["inspection"]["frames"][0]["captured_values"]
+    from evidence_readers import frame_values
+    output = json.loads((tmp_path/'.ldr/latest/result.json').read_text())
+    frame = output['frame_index']['frames'][0]['frame_id']
+    values = frame_values(tmp_path, output['status']['run_id'], frame)
     assert values["entry"]["items"]["value"][42] == 8
     assert values["exit"]["items"]["value"][42] == 9
     assert values["return"]["result"]["value"][42] == 9
@@ -293,7 +294,7 @@ def test_line_capture_keeps_late_branch_and_compacts_loop_repetitions(
     )
     result = invoke(tmp_path, "run", "app.py")
     assert result.returncode == 0, result.stdout + result.stderr
-    report = json.loads((tmp_path / ".ldr" / "last.json").read_text())
+    report = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())
     assert report["status"]["call_stream"]["capture_lines"] is enabled
     with sqlite3.connect(tmp_path / ".ldr" / "traces.sqlite3") as connection:
         row = connection.execute("SELECT payload FROM stream_calls").fetchone()
@@ -316,9 +317,9 @@ def test_pytest_xdist_records_both_workers_and_preserves_failure(tmp_path):
         "def test_second():\n    assert total(2) == 5\n"
     )
 
-    result = invoke(tmp_path, "pytest", "test_calc.py")
+    result = invoke(tmp_path, "run", "test_calc.py")
     assert result.returncode == 1, result.stdout + result.stderr
-    payload = json.loads((tmp_path / ".ldr" / "last.json").read_text())
+    payload = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())
     assert payload["status"]["trace_workers"] == ["gw0", "gw1"], (
         result.stdout + result.stderr
     )
@@ -354,7 +355,7 @@ def test_crashed_pytest_worker_is_reported_as_a_missing_trace(tmp_path):
     )
     result = invoke(
         tmp_path,
-        "pytest",
+        "run",
         "test_crash.py",
         "--",
         "-n",
@@ -362,7 +363,7 @@ def test_crashed_pytest_worker_is_reported_as_a_missing_trace(tmp_path):
         "--max-worker-restart=0",
     )
     assert result.returncode == 1, result.stdout + result.stderr
-    report = json.loads((tmp_path / ".ldr" / "last.json").read_text())
+    report = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())
     assert report["status"]["missing_trace_workers"] == ["gw0"]
 
 
@@ -376,9 +377,9 @@ def test_late_change_is_detected_after_all_calls_are_stored(tmp_path):
     first = invoke(tmp_path, "run", "app.py")
     assert first.returncode == 0, first.stdout + first.stderr
     program.write_text(template.format(delta=1))
-    result = invoke(tmp_path, "run", "app.py", "--fail-on-change")
-    assert result.returncode == 3, result.stdout + result.stderr
-    report = json.loads((tmp_path / ".ldr" / "last.json").read_text())
+    result = invoke(tmp_path, "run", "app.py")
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())
     assert report["behavior"]["stream_changed_functions"] == ["app.py:leaf"]
     assert report["status"]["call_stream"]["started"] == 50
     stored = report["status"]["call_stream"]["stored"]

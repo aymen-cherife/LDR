@@ -301,14 +301,14 @@ class Sink:
             pass
         # Keep the report if the child already published it. The supervisor has
         # the committed call count even when the child could not finish its report.
-        name = "rerun" if status.get("rerun") else "last"
-        json_path = Path(run.directory) / f"{name}.json"
+        name = "rerun" if status.get("rerun") else "result"
+        json_path = Path(run.directory) / "latest" / f"{name}.json"
         text_path = json_path.with_suffix(".txt")
         try:
             from .store import _result_document, ResultUnavailable
             with json_path.open(encoding="utf-8") as handle:
                 preview = json.load(handle)
-            payload, _ = _result_document(preview, str(json_path.parent))
+            payload, _ = _result_document(preview, str(Path(run.directory)))
         except ResultUnavailable as error:
             from .store import publication_error
             return message + "\n" + publication_error(run.store.run_id, json_path, error)
@@ -339,7 +339,7 @@ class Sink:
 
 def _write_died_result(directory, status, message):
     from .store import publish_result
-    return publish_result(directory, "last", message,
+    return publish_result(directory, "result", message,
                    {"status": status, "findings": [], "failures": []})
 
 

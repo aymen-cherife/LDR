@@ -182,7 +182,8 @@ def test_the_processes_using_the_cpu_are_facts_with_stop_commands_and_ldrs_own_h
         assert "CPU 95% busy" in report.summary()
         lines = report.process_lines()
         assert f"process {supervisor.pid}" in lines[0] and lines[0].endswith("- LDR") and "taskkill" not in lines[0]  # highest first
-        assert f"taskkill /PID {stranger.pid} /F" in lines[1] and f"kill {stranger.pid}" in lines[1]
+        expected = f"taskkill /PID {stranger.pid} /F" if machine.WINDOWS else f"kill {stranger.pid}"
+        assert expected in lines[1]
         assert stranger.poll() is None  # not LDR's: never touched
     finally:
         for process in (stranger, supervisor):
@@ -337,7 +338,7 @@ def test_every_run_prints_the_check_keeps_its_exit_code_and_saves_the_result(tmp
     result = ldr(tmp_path, "run", "app.py")
     assert result.returncode == 7  # the check never changes the exit code
     assert "[ldr] machine: " in result.stderr
-    data = json.loads((tmp_path / ".ldr" / "last.json").read_text(encoding="utf-8"))
+    data = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text(encoding="utf-8"))
     machine_result = data["status"]["machine"]
     assert machine_result["summary"].startswith("machine: ") and machine_result["facts"]["first_call_s"] > 0
     assert "launch of the run to its first recorded call" in machine_result["facts"]["first_call_measured"]

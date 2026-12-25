@@ -1,3 +1,4 @@
+from evidence_readers import read_saved, detail_result
 """Compare the outputs and evidence of a working app through the LDR CLI."""
 
 import hashlib
@@ -63,7 +64,7 @@ def test_cli_preserves_output_and_saves_readable_evidence(project):
     )
     assert export(traced, project) == plain
     trace_dir = project / ".ldr"
-    last_json = trace_dir / "last.json"
+    last_json = trace_dir / "latest/result.json"
     saved = last_json.read_bytes()
     report = json.loads(saved)
     status = report["status"]
@@ -84,12 +85,11 @@ def test_cli_preserves_output_and_saves_readable_evidence(project):
     assert all(calls[address]["executed_lines"] for address in amounts)
     assert all(calls[address]["timing"]["complete"] for address in amounts)
 
-    show = ("-m", "ldr", "show", "--run-id", run_id, "--json")
-    frames = json.loads(launch(project, *show))["frames"]
+    frames = json.loads(read_saved(project, run_id=run_id).stdout)["frames"]
     assert len(frames) == 2
     for frame in frames:
         address = frame["frame_id"]
-        steps = json.loads(launch(project, *show, address))["frame"]["steps"]
+        steps = json.loads(read_saved(project, address, run_id=run_id).stdout)["frame"]["steps"]
         locals_ = dict(steps[-1]["locals"])
         if ":make_export#" in address:
             totals = locals_["totals"]["value"]["items"]
@@ -101,16 +101,15 @@ def test_cli_preserves_output_and_saves_readable_evidence(project):
             assert locals_["query"] == {"status": "redacted"}
             assert locals_["parameters"] == {"status": "redacted"}
     assert last_json.read_bytes() == saved
-    for path in (last_json, trace_dir / "last.txt", trace_dir / "traces.sqlite3"):
+    for path in (last_json, trace_dir / "latest/result.txt", trace_dir / "traces.sqlite3"):
         assert EXPORT_KEY.encode() not in path.read_bytes()
 
-    unchanged = launch(project, "-m", "ldr", "run", "app.py", "--fail-on-change")
+    unchanged = launch(project, "-m", "ldr", "run", "app.py")
     assert export(unchanged, project) == plain
     assert json.loads(last_json.read_bytes())["behavior"]["changed"] is False
 
     changed = launch(
-        project, "-m", "ldr", "run", "app.py", "--fail-on-change",
-        rate=120, expected_exit=3,
+        project, "-m", "ldr", "run", "app.py", rate=120, expected_exit=0,
     )
     assert export(changed, project) == export(launch(project, "app.py", rate=120), project)
     assert json.loads(last_json.read_bytes())["behavior"]["changed"] is True
@@ -126,15 +125,14 @@ def test_boundary_capture_records_python_library_calls_without_their_internals(p
         "--boundary", "urllib.parse", "--boundary", "json",
     )
     assert export(traced, project) == plain
-    status_file = project / ".ldr" / "last.json"
+    status_file = project / ".ldr" / "latest/result.json"
     saved = status_file.read_bytes()
     status = json.loads(saved)["status"]
     boundary = status["boundary_capture"]
     assert boundary["stored"] == boundary["started"]
     assert boundary["unfinished"] == 0
     assert 0 < boundary["bytes"] <= 10000
-    show = ("-m", "ldr", "show", "--boundaries", "--run-id", status["run_id"], "--json")
-    calls = json.loads(launch(project, *show))["boundaries"]
+    calls = json.loads(read_saved(project, boundaries=True, run_id=status["run_id"]).stdout)["boundaries"]
     assert boundary["stored"] == len(calls)
     assert all(call["caller"]["file"] == "app.py" for call in calls)
     application_calls = [call for call in calls if call["caller"]["frame_id"] is not None]
@@ -146,15 +144,15 @@ def test_boundary_capture_records_python_library_calls_without_their_internals(p
     assert parse["result"] == {"status": "redacted"}
     assert dict(parse["arguments"])["qs"] == {"status": "redacted"}
     assert json.loads(write["result"]["value"]) == plain
-    page = json.loads(launch(project, *show, "--offset", str(calls.index(write)), "--limit", "1"))
+    page = json.loads(read_saved(project, boundaries=True, run_id=status["run_id"], offset=calls.index(write), limit=1).stdout)
     assert page["boundaries"] == [write]
     assert status_file.read_bytes() == saved
-    for file in ("traces.sqlite3", "last.json", "last.txt"):
+    for file in ("traces.sqlite3", "latest/result.json", "latest/result.txt"):
         assert EXPORT_KEY.encode() not in (project / ".ldr" / file).read_bytes()
 
-    launch(project, "-m", "ldr", "run", "app.py", "--fail-on-change")
+    launch(project, "-m", "ldr", "run", "app.py")
     assert json.loads(status_file.read_bytes())["behavior"]["changed"] is False
-    assert json.loads(launch(project, "-m", "ldr", "show", "--boundaries", "--json"))[
+    assert json.loads(read_saved(project, boundaries=True).stdout)[
         "boundaries"
     ] == []
 
@@ -171,7 +169,7 @@ def test_boundary_capture_reports_handled_library_exception_without_its_message(
         encoding="utf-8",
     )
     launch(project, "-m", "ldr", "run", "app.py", "--boundary", "json")
-    result = launch(project, "-m", "ldr", "show", "--boundaries", "--json")
+    result = read_saved(project, boundaries=True).stdout
     call, = json.loads(result)["boundaries"]
     assert call["function"] == "loads"
     assert call["outcome"] == "raised"
@@ -195,10 +193,10 @@ def test_boundary_capture_keeps_calls_across_pytest_workers(project):
         encoding="utf-8",
     )
     launch(
-        project, "-m", "ldr", "pytest", "test_calls.py",
+        project, "-m", "ldr", "run", "test_calls.py",
         "--boundary", "urllib.parse", "--", "-n", "2",
     )
-    report = json.loads((project / ".ldr/last.json").read_bytes())
+    report = json.loads((project / ".ldr/latest/result.json").read_bytes())
     status = report["status"]["boundary_capture"]
     assert report["status"]["trace_workers"] == ["gw0", "gw1"]
     assert status["started"] == 2

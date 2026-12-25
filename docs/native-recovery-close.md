@@ -1,6 +1,6 @@
 # Native recovery closing measurements
 
-Runtime measured: 2f5c87f. Linux, CPython 3.12.14 GIL, SQLite 3.53.1, Rich 15.0.0, pytest 8.4.2, Pygments 2.21.0, PYTHONHASHSEED=0, --timeout=0; program randomness unseeded. Baselines, fixtures and stores were outside the repository. Standalone check_machine ran before each series, never during recordings. No concurrent local tests, builds or profiling.
+Runtime measured: 2f5c87f. Linux, CPython 3.12.14 GIL, SQLite 3.53.1, Rich 15.0.0, pytest 8.4.2, Pygments 2.21.0, PYTHONHASHSEED=0, the old launcher alarm disabled; program randomness unseeded. Baselines, fixtures and stores were outside the repository. Standalone check_machine ran before each series, never during recordings. No concurrent local tests, builds or profiling.
 
 Two completed A/B/A/B series contain 80 observations: each block ran native and Python P once, F once and three fresh-store trivial failing tests (T). P/F entries below are means of two runs per source; T means of six. Memory is the maximum per-run process peak RSS, separately for program and launcher. Every raw observation is retained outside the repository; no new timing series was run for closure.
 

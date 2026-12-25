@@ -4,7 +4,7 @@
 
 **Runtime evidence for Python coding agents.**
 
-LDR records function-boundary execution without changing the target source, then produces a bounded failure trace, a focused local-state history, or a behavioral diff between runs. It is built on Python's `sys.monitoring` API.
+LDR records function-boundary execution without changing the target source, then reports failure evidence and changes against the previous recorded run. It is built on Python's `sys.monitoring` API.
 
 Instead of asking an agent to guess where execution diverged, LDR gives it structured evidence: calls, returns, exceptions, failure paths, source locations, and ranked changes.
 
@@ -21,28 +21,25 @@ pip install -e .
 Start with one failing test:
 
 ```bash
-ldr pytest tests/test_orders.py::test_refund
+ldr run tests/test_orders.py::test_refund
 ```
 
-Pytest collection is excluded from the trace, so imports do not enter the runtime trace. LDR detects common `src/` and flat-package layouts, ranks up to three observed frames for follow-up, and prints a short command for each. Inspect the strongest candidate with:
-
-```bash
-ldr inspect --frame-id 37
-```
-
-That command restores the test target, runner, source scope, project root, and
-portable frame selector from the previous result, reruns the test, and captures
-ordered local-state transitions only for that invocation.
+Pytest collection is excluded from the trace. LDR detects scripts, dotted modules,
+and pytest targets, and states its selected runner in the result. Directories,
+pytest node IDs and test-named files select pytest; ordinary Python scripts,
+including helpers under a tests folder, select script execution. Missing targets
+and ambiguous script/test mixtures produce an explicit error. A directory with
+`__main__.py` is ambiguous: use a dotted module name or an explicit test file.
 
 LDR preserves the test runner's exit status and writes:
 
-- `.ldr/last.json` — a short summary for agents and tooling, always under 30,000
+- `.ldr/latest/result.json` — a short summary for agents and tooling, always under 30,000
   characters. When a part of the result is too long (many frames, findings or
   suggestions) it keeps the first entries and a `summary` block says which parts
   were cut and how many entries each had. `summary.full_result` points to the
-  owning `.ldr/runs/<status.run_id>/last.json`. Large sections are stored once
+  owning `.ldr/runs/<status.run_id>/result.json`. Large sections are stored once
   in SQLite; that file names their run, section, size, and LDR reader.
-- `.ldr/last.txt` — a compact human-readable trace
+- `.ldr/latest/result.txt` — a compact human-readable trace
 - `.ldr/traces.sqlite3` — recorded call history keyed by `status.run_id` in the JSON result
 
 LDR follows pytest's configured worker count. With local `pytest-xdist` workers,
@@ -65,9 +62,9 @@ versions use TRUNCATE journaling with the default synchronization. Each run
 keeps one serialized writer connection until the sink finishes, then closes it.
 
 Value-size evidence is keyed by (worker, ordinal) and resolves the call address
-through its call record. Old address-based rows remain verbatim in a legacy
-table; developer exports read both representations. Previous-run comparison
-still reads call signatures, so an older size schema does not reset comparison.
+through its call record. Old database layouts are rejected before any write;
+use a fresh store in a separate working directory. Existing evidence is never
+converted or deleted silently.
 
 The recording thread hands completed batches to its sending thread. Pending
 and in-flight calls share one `batch_size` allowance; recording waits for an
@@ -117,18 +114,15 @@ the workload and byte measurements.
 
 LDR stores supported built-in scalars and containers at function entry and
 exit and on return when the call keeps detail. Redacted and unsupported
-values carry an explicit status. Run `ldr inspect --frame-id N` and open
-`captured_values` in `.ldr/last.json` to read the values.
+values carry an explicit status. The storage readers retain access to captured call detail in SQLite.
 
 Use `--deep=FUNCTION` to see how locals evolve inside a function.
 
 ```sh
 ldr run app.py --deep=calculate_total
-ldr show
-ldr show "app.py:calculate_total#1"
 ```
 
-Repeat `--deep=NAME` to select more functions; a bare `--deep` means every function. The value always takes `=`, so `--deep app.py` is a target, not a function. `--full=path::test` keeps full detail for every call of one pytest test (bare `--full` means everything); `--no-prune` is the old "disable pruning of the printed report". Each run stores its mode, and comparing across modes compares fingerprints only. Use a qualified name such as
+Repeat `--deep=NAME` to select more functions; a bare `--deep` means every function. The value always takes `=`, so `--deep app.py` is a target, not a function. `--full=path::test` keeps full detail for every call of one pytest test (bare `--full` means everything). Each run stores its mode, and comparing across modes compares fingerprints only. Use a qualified name such as
 `Cart.total` or a project-relative selector such as `app.py:calculate_total`
 to narrow a match. Each snapshot records locals at the next line, return,
 yield, or exception unwind. Loop visits and generator continuations appear
@@ -140,19 +134,13 @@ A call's address is its path of `file:qualname#n` segments from the root, where
 `n` counts calls of that function under the same parent, for example
 `app.py:outer#2/app.py:inner#1`. Under pytest the root is the test node id.
 The definition line is not part of an address, so an address survives an edit
-that moves the function. Use `file:qualname#*` to select every call of a function.
-
-`ldr show` reads SQLite without running the target. It defaults to the latest
-run. Copy a frame address from its listing and use `--run-id` to pin a run,
-`--offset` and `--limit` to page, and `--json` for structured output.
+that moves the function. Use the call address to identify its retained storage record.
 
 Use `--boundary` once per module or package to save direct calls from
 project code into selected Python libraries.
 
 ```sh
 ldr run app.py --boundary urllib.parse --boundary json
-ldr show --boundaries
-ldr show --boundaries --run-id RUN_ID --json
 ```
 
 Each saved call includes the project call site, redacted bound arguments,
@@ -165,12 +153,9 @@ Each run also saves its environment: the Python and platform versions, the
 installed package versions, and the names of environment variables. Variable
 values are never recorded. When you compare against a baseline, the output
 states that the environment is the same or lists what changed, so a
-dependency bump is not mistaken for a code change. An environment change
-alone does not make `--fail-on-change` exit with code 3.
+dependency bump is not mistaken for a code change. The program's own exit code is preserved.
 
 ```sh
-ldr show --environment
-ldr show --environment --run-id RUN_ID --json
 ```
 
 Frame inspection and the JSON frame index show elapsed, own, traced child,
@@ -184,37 +169,24 @@ locations. Their scores use only facts from the captured execution. The JSON
 contains the component signals and exact LDR execution, post-processing, and
 total wall times.
 
-For a stateful function called many times, use the function's
-`inspect_selector` from `.ldr/last.json` to inspect every invocation in one
-rerun. This explicit form remains available for advanced use:
-
-```bash
-ldr inspect tests/test_orders.py::test_refund \
-  --frame 'src/orders.py:calculate_refund#*' \
-  --only src tests
-```
-
 ## Compare behavior before and after a change
 
 ```bash
-ldr pytest tests/test_orders.py::test_refund --only src tests
+ldr run tests/test_orders.py::test_refund --only src tests
 
 # Edit the code, then run the same command again
-ldr pytest tests/test_orders.py::test_refund --only src tests
+ldr run tests/test_orders.py::test_refund --only src tests
 ```
 
 Every run is recorded, and each run is compared with the previous run of the same target. The output names the functions whose calls changed. A pytest run is compared with the latest earlier pytest run that shares test node ids; tests present in only one of the two runs are listed as not compared. Any other run is compared with the latest earlier run of exactly the same command (target, arguments and `--only`). When two runs of identical files differ, the difference carries the note "also varied across 2 runs with no edit". The last 2 runs of each target are kept (`keep_runs` in `[tool.ldr.storage]`).
 
-## Useful controls
+## Commands and capture controls
 
-```text
---runner pytest|run|module   Select the runner explicitly
---timeout 300               Stop a hung in-process run
---max-lines 200             Bound the prose output
---frame-id N                Restore and inspect a ranked frame from the latest result
---frame FRAME_ID            Inspect one invocation or a function selector ending #*
---fail-on-change            Exit with code 3 when behavior changes
-```
+The implemented commands are `run`, `status` and `check_machine`.
+`status` takes no argument: it shows runs in progress, followed by the latest
+result. LDR never installs a run timer or stops the user's program.
+`run` accepts `--only`, `--deep`, `--full`, `--uncap` and `--boundary`.
+Other options are passed to the target.
 
 Printed output is compact, and result files are written atomically. On POSIX systems they are created with owner-only permissions (0600); on Windows LDR does not change file permissions.
 
@@ -234,9 +206,6 @@ A redacted value keeps no value and no hash, so it is never compared. Each run r
 
 - [Agent skill](agents/ldr-debug-runtime/SKILL.md)
 - [Paired evaluation harness](evaluation/README.md)
-- [Latest SWE-bench-Live smoke test](evaluation/results/hypothesis-4532.md)
-- [Haystack mutation-ranking before/after](evaluation/results/haystack-8940-mutation-ranking-052.md)
-- [Hard random benchmark sample](evaluation/results/hard-random-sample-20260824.md)
 - [Competitive analysis](docs/competitive-analysis.md)
 - [Inspection ranking design](docs/inspection-ranking.md)
 
@@ -246,14 +215,13 @@ On Linux, an exited supervisor awaiting reaping counts as gone; a waiter does
 not keep waiting merely because that zombie still has a process ID.
 
 Dead-run cleanup and retention remove evidence from every managed table present
-in the store, including legacy address-based size rows after a P2 migration.
-Fresh stores need no empty legacy table.
+in the store, using only the supported current database layout.
 
 The selected journal policy is installed on each writer connection before its
 first write, including startup, maintenance and reopened writers. TRUNCATE is
 connection-local; a new connection must select it again.
 A still-empty store applies incremental auto-vacuum before its schema is
-created; existing stores keep their retention-time conversion.
+created; existing databases are never converted during retention.
 
 Tasks keep their inherited causal trace address after their creator returns,
 including in streaming recording. Active call-address entries are still removed
@@ -280,7 +248,11 @@ generator suspension. Completed calls transport that private metadata to the
 supervisor; stored records keep their existing representation. Legacy rows and
 script addresses retain address-based root lookup.
 
-Completed results are saved first under `.ldr/runs/<status.run_id>/last.json` and `last.txt`. The `.ldr/latest/last.json` pointer identifies the published run. The existing top-level result files mirror that run. Publication is serialized and ordered by the stored run start time. Machine facts attach to their owning run ID. Publication errors report the run ID, path and OS error through the waiting command, while preserving the program exit code.
+Completed results are saved first under `.ldr/runs/<status.run_id>/result.json`
+and `result.txt`, then published as `.ldr/latest/result.json` and `result.txt`.
+Publication is serialized and ordered by the stored run start time. Machine
+facts attach to their owning run ID. Publication errors report the run ID,
+path and OS error while preserving the program exit code.
 
 The run CPU fact uses a monotonic window. Program CPU is retained when the process is reaped, using POSIX wait4 accounting or Windows GetProcessTimes before the handle closes. POSIX accounting includes descendant CPU incorporated by the operating system into child resource usage. Other host processes use identity-checked endpoint snapshots; exited or unreadable snapshots are explicitly unavailable. Host load is labelled separately. The background check takes no fixed CPU sampling sleep. Any wait for remaining machine facts is reported as check_finish_wait_s.
 
@@ -288,12 +260,12 @@ Fork children disable inherited recording before using locks or transport and ne
 
 Generator and coroutine bookkeeping is released after close, unwind, garbage collection and recorder stop. Suspended receivers are weakly held so recording cannot keep a receiver-generator cycle alive. Unfinished record counts also include generators closed by CPython without a Python return/unwind monitoring event; these records have no invented return value.
 
-The final serialized last.json remains below 30,000 characters after machine facts merge. Its preview is unchanged; summary.full_result names the owning file and its physical character count. Large sections live once in SQLite run_sections; section_references in the owning file names the run, sections, serialized sizes, database, and reader. References are published only after all section writes succeed. If storage fails, the complete JSON is written instead and the preview states that fallback. Retention deletes sections with their run. Missing databases, pruned runs and missing sections produce an error naming the run ID, never an empty substitute. There is no migration or support for old reference formats.
+The final serialized result.json remains below 30,000 characters after machine facts merge. Its preview is unchanged; summary.full_result names the owning file and its physical character count. Large sections live once in SQLite run_sections; section_references in the owning file names the run, sections, serialized sizes, database, and reader. References are published only after all section writes succeed. If storage fails, the complete JSON is written instead and the preview states that fallback. Retention deletes sections with their run. Missing databases, pruned runs and missing sections produce an error naming the run ID, never an empty substitute. There is no migration or support for old reference formats.
 
-LDR's inspection and result readers resolve full content. To read the full result as canonical JSON through LDR without a new command or flag:
+LDR's result reader resolves full content. To read the full result as canonical JSON through LDR without a new command or flag:
 
 ```bash
-python -c 'import json,sys; from ldr.store import read_result; sys.stdout.write(json.dumps(read_result(".ldr/last.json"),sort_keys=True,separators=(",",":")))'
+python -c 'import json,sys; from ldr.store import read_result; sys.stdout.write(json.dumps(read_result(".ldr/latest/result.json"),sort_keys=True,separators=(",",":")))'
 ```
 
 Signature format v3 never calls custom timezone methods while comparing

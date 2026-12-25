@@ -80,11 +80,11 @@ if os.environ.get('LDR_RUN_CHILD') == '1':
     Recorder._in_scope = in_scope
 ''')
     env = dict(os.environ, PYTHONPATH=os.pathsep.join((str(hook), str(REPO))), PYTHONHASHSEED='0')
-    recorded = processes.run([sys.executable, '-m', 'ldr', 'run', 'app.py', '--timeout=0'],
+    recorded = processes.run([sys.executable, '-m', 'ldr', 'run', 'app.py'],
                              cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
     assert recorded.returncode == plain.returncode, recorded.stdout + recorded.stderr
     assert json.loads((tmp_path / 'outcome.json').read_text()) == expected
-    result = json.loads((tmp_path / '.ldr' / 'last.json').read_text())
+    result = json.loads((tmp_path / '.ldr' / 'latest/result.json').read_text())
     failures = result['status']['callback_failures']
     assert failures['total'] == 1
     entry, = failures['entries']

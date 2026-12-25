@@ -37,3 +37,33 @@ def test_unknown_process_identity_is_not_assumed_to_be_an_ldr_descendant(tmp_pat
     monkeypatch.setattr(machine, 'list_processes', lambda: [(200, 1, 'supervisor'), (300, 200, 'unknown')])
     monkeypatch.setattr(machine, 'process_identity', lambda pid: (200.0, 'python') if pid == 200 else None)
     assert 300 not in machine._ldr_pids({'live': [str(directory)]})
+
+
+def test_caller_is_labelled_without_a_stop_command():
+    report = machine.Report()
+    report.processes = [dict(pid=10, name='agent', started='now', percent_of_one_core=20, ldr=False, caller=True),
+                        dict(pid=20, name='worker', started='now', percent_of_one_core=10, ldr=False, caller=False)]
+    lines = report.process_lines()
+    assert 'caller' in lines[0]
+    assert 'stop:' not in lines[0]
+    assert 'stop:' in lines[1]
+
+
+def test_stop_command_uses_the_current_platform(monkeypatch):
+    report = machine.Report()
+    report.processes = [dict(pid=20, name='worker', started='now', percent_of_one_core=10, ldr=False)]
+    monkeypatch.setattr(machine, 'WINDOWS', False)
+    line, = report.process_lines()
+    assert 'kill 20' in line and 'taskkill' not in line
+    monkeypatch.setattr(machine, 'WINDOWS', True)
+    line, = report.process_lines()
+    assert 'taskkill /PID 20 /F' in line and 'Linux' not in line
+
+
+def test_locked_database_problem_does_not_offer_to_stop_the_caller(monkeypatch):
+    import os
+    monkeypatch.setattr(machine, 'list_processes', lambda: [(os.getpid(),100,'ldr'),(100,1,'shell')])
+    report = machine.Report(problems=[machine.Problem('database_locked','held by shell',100,'taskkill /PID 100 /F','kill 100')])
+    report.finalize()
+    line = report.problems[0].line()
+    assert 'caller' in line and 'stop:' not in line

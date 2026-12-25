@@ -143,14 +143,14 @@ def controlled_comparison(baseline, work, fixture="rich"):
         processes.run(["git", "checkout", "--quiet", "--detach", revision], cwd=checkout,
                       check=True, capture_output=True, text=True)
         overhead.clean(root)
-        run_phases.one(root, traced, overhead.environment(checkout, root))
+        run_phases.versioned_one(checkout, work, fixture, root)
         previous = scratch / "previous"
         shutil.copytree(root / ".ldr", previous)
         for label, path in (("baseline", checkout), ("current", REPO)):
             overhead.clean(root)
             shutil.copytree(previous, root / ".ldr")
             env = overhead.environment(path, root)
-            result = run_phases.one(root, traced, env)
+            result = run_phases.versioned_one(path, work, fixture, root)
             commit = processes.check_output(["git", "rev-parse", "HEAD"], cwd=path, text=True).strip()
             print(json.dumps({"checkout": label, "commit": commit, "fixture": fixture,
                               "run": "controlled second", "pythonhashseed": run_phases.HASH_SEED,
@@ -166,7 +166,7 @@ def main():
     commit = processes.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
     folder = Path(tempfile.mkdtemp(prefix="ldr-final-check-"))
     suite, machine, phases = [folder / f"{name}.log" for name in ("suite", "machine", "rich")]
-    suite_code = run(suite, python("-m", "pytest", "-q"))
+    suite_code = run(suite, python("-m", "run", "-q"))
     machine_code = run(machine, python("-m", "ldr", "check_machine"))
     phases_code = run(phases, python(HERE / "run_phases.py", "--checkout", f"current={REPO}",
                                      "--only", "rich", "--work", args.work.resolve()))

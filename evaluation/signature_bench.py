@@ -262,7 +262,6 @@ def main():
     work = Path(tempfile.gettempdir()) / 'ldr-c2b'
     root, _, traced = overhead.build(work, 'rich')
     marker=traced.index('--')
-    traced=traced[:marker]+['--timeout=0']+traced[marker:]
     started = perf_counter()
     with tempfile.TemporaryDirectory(prefix='ldr-signature-bench-') as scratch:
         scratch = Path(scratch)

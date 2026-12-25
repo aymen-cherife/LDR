@@ -66,7 +66,7 @@ def test_previous_version_is_not_compared(tmp_path):
     db.commit()
     result = run()
     assert 'signature format' in result.stdout.lower()
-    payload = json.loads((tmp_path / '.ldr' / 'last.json').read_text())
+    payload = json.loads((tmp_path / '.ldr' / 'latest/result.json').read_text())
     assert not payload['status'].get('reference')
     assert 'signature' in payload['status']['previous_unavailable'].lower()
 
@@ -285,7 +285,7 @@ def test_previous_format_then_new_format_is_compared(tmp_path):
     assert 'signature format v1 is incompatible with v3' in second.stdout
     third = run()
     assert 'signature format v1 is incompatible' not in third.stdout
-    payload = json.loads((tmp_path / '.ldr' / 'last.json').read_text())
+    payload = json.loads((tmp_path / '.ldr' / 'latest/result.json').read_text())
     assert payload['status']['reference']['compared'] > 0
 
 
@@ -381,7 +381,7 @@ def test_pytest_run_reports_previous_v1_mismatch(tmp_path):
     (tmp_path / 'test_example.py').write_text('def test_example():\n    assert 1 + 1 == 2\n')
     env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
     def run():
-        return processes.run([sys.executable, '-m', 'ldr', 'pytest', 'test_example.py'], cwd=tmp_path,
+        return processes.run([sys.executable, '-m', 'ldr', 'run', 'test_example.py'], cwd=tmp_path,
                              env=env, capture_output=True, text=True, check=True)
     run()
     db = sqlite3.connect(tmp_path / '.ldr' / 'traces.sqlite3')
@@ -392,7 +392,7 @@ def test_pytest_run_reports_previous_v1_mismatch(tmp_path):
     db.commit()
     result = run()
     assert 'signature format v1 is incompatible with v3' in result.stdout
-    status = json.loads((tmp_path / '.ldr' / 'last.json').read_text())['status']
+    status = json.loads((tmp_path / '.ldr' / 'latest/result.json').read_text())['status']
     assert not status.get('reference')
     assert status['previous_unavailable'] == 'signature format v1 is incompatible with v3'
 

@@ -19,7 +19,7 @@ def test_one_proof_supplies_the_three_streaming_parent_lookups(tmp_path):
             self.reads += 1
             return parent
     frame = Frame()
-    recorder = tracer.Recorder([str(tmp_path)], build_tree=False)
+    recorder = tracer.Recorder([str(tmp_path)])
     store = SimpleNamespace(reference_run=None,first_calls=8,capture_lines=False,
                             capture_boundaries=False,remote=False)
     stream = recorder.call_stream = CallStream(store,'main')
@@ -111,7 +111,7 @@ async def main(box):
  return await job
 '''
     exec(compile(source,str(tmp_path/'program.py'),'exec'),namespace)
-    recorder=tracer.Recorder([str(tmp_path)],build_tree=False)
+    recorder=tracer.Recorder([str(tmp_path)])
     store=SimpleNamespace(reference_run=None,first_calls=8,capture_lines=False,
                           capture_boundaries=False,remote=False,batch_size=1000)
     recorder.call_stream=CallStream(store,'main')
@@ -134,7 +134,7 @@ async def main(box):
 
 
 def test_parent_is_looked_up_after_argument_code_can_change_active_calls(tmp_path, monkeypatch):
-    recorder=tracer.Recorder([str(tmp_path)],build_tree=False)
+    recorder=tracer.Recorder([str(tmp_path)])
     store=SimpleNamespace(reference_run=None,first_calls=8,capture_lines=False,
                           capture_boundaries=False,remote=False)
     stream=recorder.call_stream=CallStream(store,'main')
@@ -158,7 +158,7 @@ def test_parent_is_looked_up_after_argument_code_can_change_active_calls(tmp_pat
 
 
 def test_receiver_is_looked_up_when_argument_capture_begins(tmp_path, monkeypatch):
-    recorder=tracer.Recorder([str(tmp_path)],build_tree=False)
+    recorder=tracer.Recorder([str(tmp_path)])
     store=SimpleNamespace(reference_run=None,first_calls=8,capture_lines=False,
                           capture_boundaries=False,remote=False)
     stream=recorder.call_stream=CallStream(store,'main')
@@ -182,7 +182,7 @@ def test_receiver_is_looked_up_when_argument_capture_begins(tmp_path, monkeypatc
 
 
 def test_stale_context_and_missing_or_inactive_parent_maps_keep_physical_fallback(tmp_path):
-    recorder=tracer.Recorder([str(tmp_path)],build_tree=False)
+    recorder=tracer.Recorder([str(tmp_path)])
     store=SimpleNamespace(reference_run=None,first_calls=8,capture_lines=False,
                           capture_boundaries=False,remote=False)
     stream=recorder.call_stream=CallStream(store,'main')
@@ -208,7 +208,7 @@ def test_stale_context_and_missing_or_inactive_parent_maps_keep_physical_fallbac
 
 
 def test_reused_caller_id_cannot_supply_a_stream_or_timing_parent(tmp_path):
-    recorder = tracer.Recorder([str(tmp_path)], build_tree=False)
+    recorder = tracer.Recorder([str(tmp_path)])
     store = SimpleNamespace(reference_run=None, first_calls=8, capture_lines=False,
                             capture_boundaries=False, remote=False)
     stream = recorder.call_stream = CallStream(store, 'main')

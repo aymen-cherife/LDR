@@ -54,7 +54,7 @@ def write(project, *, delta=0, extra=""):
 
 
 def report(project):
-    return json.loads((project / ".ldr" / "last.json").read_bytes())
+    return json.loads((project / ".ldr" / "latest/result.json").read_bytes())
 
 
 def runs(project):
@@ -102,7 +102,7 @@ def test_a_value_that_differs_between_runs_of_identical_files_carries_the_note(t
     assert reference["changed"] == ["app.py:pid"]
     assert reference["changed_detail"] == {"app.py:pid": [1, 1]}
     assert reference["files_unchanged"] is True
-    result = (tmp_path / ".ldr" / "last.txt").read_text(encoding="utf-8")
+    result = (tmp_path / ".ldr" / "latest/result.txt").read_text(encoding="utf-8")
     assert "also varied across 2 runs with no edit" in result
 
 
@@ -136,9 +136,9 @@ def test_pytest_runs_match_by_node_id_and_list_the_tests_not_compared(tmp_path):
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_a.py").write_text(TEST_A, encoding="utf-8")
     (tmp_path / "tests" / "test_b.py").write_text(TEST_B, encoding="utf-8")
-    ldr(tmp_path, "pytest", "tests/test_a.py")
+    ldr(tmp_path, "run", "tests/test_a.py")
     first = report(tmp_path)["status"]["run_id"]
-    result = ldr(tmp_path, "pytest", "tests")
+    result = ldr(tmp_path, "run", "tests")
     second = report(tmp_path)["status"]
     reference = second["reference"]
     assert reference["run_id"] == first
@@ -148,7 +148,7 @@ def test_pytest_runs_match_by_node_id_and_list_the_tests_not_compared(tmp_path):
     assert reference["different"] == 0 and reference["compared"] > 0
     assert "NOT COMPARED" in result.stdout and "test_b1" in result.stdout
     # tests/ then tests/test_b.py: the latest earlier run that shares a test is the second.
-    ldr(tmp_path, "pytest", "tests/test_b.py")
+    ldr(tmp_path, "run", "tests/test_b.py")
     third = report(tmp_path)["status"]["reference"]
     assert third["run_id"] == second["run_id"]
     assert third["tests"]["compared"] == 1
@@ -262,7 +262,7 @@ def test_the_load_can_be_limited_to_the_tests_two_runs_share(tmp_path):
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_a.py").write_text(TEST_A, encoding="utf-8")
     (tmp_path / "tests" / "test_b.py").write_text(TEST_B, encoding="utf-8")
-    ldr(tmp_path, "pytest", "tests")
+    ldr(tmp_path, "run", "tests")
     with closing(sqlite3.connect(tmp_path / ".ldr" / "traces.sqlite3")) as connection:
         run = connection.execute("SELECT id FROM runs").fetchone()[0]
         everything = previous.load(connection, run)
@@ -277,11 +277,11 @@ def test_a_pytest_run_looks_up_the_run_that_shares_its_test_ids_not_the_latest_r
     tests.mkdir()
     (tests / "test_a.py").write_text("from lib import many\n\n\ndef test_a1():\n    many()\n", encoding="utf-8")
     (tests / "test_b.py").write_text("from lib import many\n\n\ndef test_b1():\n    many()\n", encoding="utf-8")
-    ldr(tmp_path, "pytest", "tests/test_a.py", "tests/test_b.py")
+    ldr(tmp_path, "run", "tests/test_a.py", "tests/test_b.py")
     first = report(tmp_path)["status"]["run_id"]
-    ldr(tmp_path, "pytest", "tests/test_a.py")  # the latest run: it shares no test with the next one
+    ldr(tmp_path, "run", "tests/test_a.py")  # the latest run: it shares no test with the next one
     (tmp_path / "lib.py").write_text(LIB.format(delta=1), encoding="utf-8")
-    ldr(tmp_path, "pytest", "tests/test_b.py")
+    ldr(tmp_path, "run", "tests/test_b.py")
     status = report(tmp_path)["status"]
     assert status["reference"]["run_id"] == first
     # work(12) differs from the run that shares the test, and the lookup found it while recording:
@@ -389,10 +389,10 @@ def test_a():
 def test_b():
     assert kept(2) == 2
 """, encoding="utf-8")
-    ldr(tmp_path, "pytest", "test_work.py", "--", "-n", "2")
+    ldr(tmp_path, "run", "test_work.py", "--", "-n", "2")
     text = path.read_text(encoding="utf-8").replace("    assert removed() == 7\n", "")
     path.write_text(text, encoding="utf-8")
-    ldr(tmp_path, "pytest", "test_work.py", "--", "-n", "2")
+    ldr(tmp_path, "run", "test_work.py", "--", "-n", "2")
     status = report(tmp_path)["status"]
     assert set(status["trace_workers"]) == {"gw0", "gw1"}
     reference = status["reference"]

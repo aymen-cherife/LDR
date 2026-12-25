@@ -4,24 +4,6 @@ from __future__ import annotations
 
 import shlex
 
-from .diff import (
-    ADDED,
-    DOWNSTREAM,
-    HANDLED,
-    INPUT_CHANGED,
-    ORIGIN,
-    RAISED,
-    REMOVED,
-    UNKNOWN,
-    UNSTABLE,
-    EQUAL_READABLE,
-    VARIED_NOTE,
-    VARIED_RUNS,
-    Change,
-    beyond_preview,
-    partial_fields,
-    unknown_fields,
-)
 from .node import Node
 
 C = {
@@ -41,7 +23,7 @@ def _compact_value(value: str, limit: int = 260) -> str:
         return value
     head = (limit * 2) // 3
     tail = limit - head - 23
-    return value[:head] + "... <value omitted> ..." + value[-tail:]
+    return value[:head] + f"... <{len(value)-head-tail} characters omitted; full stored detail: .ldr/traces.sqlite3> ..." + value[-tail:]
 
 
 def _sig(node: Node, color: bool) -> str:
@@ -50,7 +32,7 @@ def _sig(node: Node, color: bool) -> str:
     extra = len(items) - cap
     arguments = ", ".join(f"{key}={value}" for key, value in items[:cap])
     if extra > 0:
-        arguments += f", +{extra} more"
+        arguments += f", +{extra} more (full stored detail: .ldr/traces.sqlite3)"
     name = f"{C['fn']}{node.name}{C['off']}" if color else node.name
     head = f"{name}({arguments})"
     if node.error and node.handled:
@@ -111,7 +93,7 @@ def tree(
     failure_only: bool = False,
 ) -> list[str]:
     if depth > max_depth:
-        return []
+        return ["  " * depth + f"[{node.count()} displayed call(s) omitted below this depth; recorded evidence: .ldr/traces.sqlite3]"]
     head = "  " * depth + _sig(node, color)
     if count > 1:
         head += f"   x{count}"
@@ -128,7 +110,7 @@ def tree(
     if len(node.input_changes) > 3:
         output.append(
             "  " * (depth + 1)
-            + f"[{len(node.input_changes) - 3} more mutated input(s) in JSON]"
+            + f"[{len(node.input_changes) - 3} more mutated input(s); full stored detail: .ldr/traces.sqlite3]"
         )
     children = node.children
     if failure_only:
@@ -142,6 +124,9 @@ def tree(
         children = [child for child in children if id(child) in selected]
     elif prune:
         children = [child for child in children if _informative(child)]
+    hidden = [child for child in node.children if all(child is not shown for shown in children)]
+    if hidden:
+        output.append("  " * (depth + 1) + f"[{sum(child.count() for child in hidden)} displayed call(s) omitted; recorded evidence: .ldr/traces.sqlite3]")
     for child, repetitions in _collapse(children):
         output.extend(
             tree(
@@ -161,11 +146,11 @@ def _bounded(lines: list[str], max_lines: int) -> list[str]:
     if max_lines <= 0 or len(lines) <= max_lines:
         return lines
     if max_lines < 8:
-        return lines[:max_lines]
+        return lines[:max_lines] + [f"[... {len(lines)-max_lines} rendered lines omitted; recorded evidence: .ldr/traces.sqlite3 ...]"]
     head = max(3, (max_lines * 2) // 3)
     tail = max_lines - head - 1
     omitted = len(lines) - head - tail
-    return lines[:head] + [f"[... {omitted} rendered lines omitted ...]"] + lines[-tail:]
+    return lines[:head] + [f"[... {omitted} rendered lines omitted; recorded evidence: .ldr/traces.sqlite3 ...]"] + lines[-tail:]
 
 
 def _render_capture_limits(
@@ -188,20 +173,13 @@ def _render_capture_limits(
     return ["", "CAPTURE LIMITS: " + " ".join(parts)]
 
 
-def _inspection_command(target: str, scope: list[str] | None, frame: str) -> str:
-    parts = ["ldr", "inspect", target, "--frame", frame]
-    if scope:
-        parts += ["--only", *dict.fromkeys(scope)]
-    return " ".join(shlex.quote(str(part)) for part in parts)
-
-
 def _render_suggested_inspections(suggestions: list[dict]) -> list[str]:
-    lines: list[str] = ["", "SUGGESTED INSPECTIONS"]
+    lines: list[str] = ["", "SUGGESTED PLACES TO LOOK"]
     if not suggestions:
         lines.append("  No completed project frame could be ranked from this capture.")
-        lines.append("  Review .ldr/last.json frame_index or correct the source scope.")
+        lines.append("  Review .ldr/latest/result.json frame_index or correct the source scope.")
         return lines
-    for position, suggestion in enumerate(suggestions[:3], 1):
+    for position, suggestion in enumerate(suggestions, 1):
         location = (
             f" @ {suggestion.get('location')}"
             if suggestion.get("location")
@@ -211,12 +189,12 @@ def _render_suggested_inspections(suggestions: list[dict]) -> list[str]:
             f"{position}. frame {suggestion.get('id')} — "
             f"{suggestion.get('function')}{location}"
         )
-        for reason in suggestion.get("reasons", [])[:2]:
+        for reason in suggestion.get("reasons", []):
             lines.append(f"   Reason: {reason}")
         if suggestion.get("match_strategy") == "all_calls":
             calls = suggestion.get("evidence", {}).get("recorded_calls")
             lines.append(f"   Inspect: all {calls} recorded calls of this function")
-        lines.append(f"   Run: ldr inspect --frame-id {suggestion.get('id')}")
+        lines.append(f"   Address: {suggestion.get('frame_id')}")
     lines.append("  These are evidence-ranked follow-ups, not claimed bug locations.")
     return lines
 
@@ -247,12 +225,16 @@ def render_run(
         total = total_calls if total_calls is not None else sum(root.count() for root in roots)
         shown = sum(root.count() for root in failed)
         if total > shown:
-            blocks.extend(("", f"[{total - shown} recorded calls succeeded]"))
+            blocks.extend(("", f"[{total - shown} recorded call(s) outside this failure context; recorded evidence: .ldr/traces.sqlite3]"))
     else:
         blocks.append("FULL TRACE")
         top = roots if full else [root for root in roots if _informative(root)]
         for root, repetitions in _collapse(top):
             blocks.extend(tree(root, color, prune=not full, count=repetitions))
+        if total_calls is not None:
+            omitted = total_calls - sum(root.count() for root in top)
+            if omitted > 0:
+                blocks.append(f"[{omitted} recorded call(s) omitted from this view; recorded evidence: .ldr/traces.sqlite3]")
     if truncated and dropped_nodes:
         detail = (
             f"; {dropped_nodes} overflow path(s) switched to exception-only monitoring"
@@ -283,225 +265,3 @@ def render_run(
             )
         )
     return "\n".join(_bounded(blocks, max_lines))
-
-
-_LABEL = {
-    RAISED: "RAISES HERE",
-    HANDLED: "NEW HANDLED EXCEPTION",
-    ORIGIN: "CHANGED HERE",
-    INPUT_CHANGED: "different input",
-    DOWNSTREAM: "downstream",
-    ADDED: "new call",
-    REMOVED: "call gone",
-    UNSTABLE: "varied between identical runs",
-    UNKNOWN: "cannot compare",
-    EQUAL_READABLE: "equal in readable parts only",
-}
-
-
-def render_call_chain(roots: list[Node], changes: list[Change], color: bool = False) -> str:
-    by_node: dict[int, list[Change]] = {}
-    for change in changes:
-        by_node.setdefault(id(change.node), []).append(change)
-
-    def walk(node: Node, depth: int) -> list[str]:
-        mine = by_node.get(id(node), [])
-        children: list[str] = []
-        for child in node.children:
-            children.extend(walk(child, depth + 1))
-        if not mine and not children:
-            return []
-        tag = ""
-        if mine:
-            tag = "   <-- " + " / ".join(_LABEL[change.kind] for change in mine)
-        return ["  " * depth + _sig(node, color) + tag] + children
-
-    lines: list[str] = []
-    for root in roots:
-        lines.extend(walk(root, 0))
-    return "\n".join(lines) if lines else "(changed call is absent from the current run)"
-
-
-def _visible_inputs(old: Node, new: Node) -> tuple[dict[str, str], dict[str, str]]:
-    return dict(old.in_), dict(new.in_)
-
-
-def _state(value: str | None) -> str:
-    return "<no return>" if value is None else value
-
-
-def render_diff(changes: list[Change], color: bool = False, max_findings: int = 25) -> str:
-    if not changes:
-        return "No behavioural change vs snapshot."
-    from .diff import rank
-
-    seen = set()
-    unique = []
-    for change in sorted(changes, key=rank):
-        key = (change.kind, change.node.code_id, change.node.callsite)
-        if key in seen:
-            continue
-        seen.add(key)
-        unique.append(change)
-    omitted = max(0, len(unique) - max_findings)
-    unique = unique[:max_findings]
-
-    lines = []
-    for change in unique:
-        location = f" @ {change.node.location}" if change.node.location else ""
-        lines.append(f"[{_LABEL[change.kind]}] {change.path}{location}")
-        if change.old is not None and change.kind != REMOVED:
-            left_inputs, right_inputs = _visible_inputs(change.old, change.node)
-            if left_inputs != right_inputs:
-                lines.append(f"    in : {left_inputs} -> {right_inputs}")
-            if change.old.out != change.node.out:
-                lines.append(f"    out: {_state(change.old.out)} -> {_state(change.node.out)}")
-            if change.old.error != change.node.error:
-                lines.append(f"    err: {change.old.error} -> {change.node.error}")
-            if change.varied:
-                lines.append(
-                    f"    note: {', '.join(change.varied)} "
-                    + VARIED_NOTE.format(runs=VARIED_RUNS)
-                )
-            for field in beyond_preview(change.old, change.node):
-                label = field[3:] if field.startswith("in.") else field
-                if label in ("self", "cls"):
-                    lines.append(f"    in {label}: receiver state differs (no preview is kept for it)")
-                    continue
-                prefix = "in " if field.startswith("in.") else ""
-                lines.append(
-                    f"    {prefix}{label}: changed beyond the preview or in ordering "
-                    "(the previews read the same)"
-                )
-            for field in partial_fields(change.old, change.node):
-                label = field[3:] if field.startswith("in.") else field
-                lines.append(
-                    f"    in {label}: equal in the readable parts; the parts that could not be "
-                    "read (lock, socket, C object) were not compared"
-                )
-            for field in unknown_fields(change.old, change.node):
-                lines.append(f"    {field}: cannot be compared (value past the capture budget)")
-    if omitted:
-        lines.append(f"[{omitted} lower-ranked findings omitted]")
-    return "\n".join(lines)
-
-
-def render_inspection(
-    nodes: list[Node],
-    requested_frame: str,
-    max_lines: int = 200,
-    *,
-    command_target: str | None = None,
-    scope: list[str] | None = None,
-    frame_index: dict | None = None,
-) -> str:
-    """Render the state history for one portable frame id."""
-    if not nodes:
-        lines = [
-            "INSPECTION MISSED",
-            f"Frame {requested_frame!r} was not observed on the re-run.",
-            "The execution path or call ordering changed; run a fresh LDR trace and select a new frame id.",
-            "",
-            "AVAILABLE SELECTORS (from last broad run)",
-        ]
-        if frame_index:
-            for fr in frame_index.get("frames", [])[:8]:
-                lines.append(f"  {fr.get('frame_id')}")
-            for func in frame_index.get("functions", [])[:5]:
-                lines.append(f"  {func.get('inspect_selector')}  # {func.get('function')}")
-        if command_target:
-            lines.append("")
-            lines.append(
-                f"  Retry: {_inspection_command(command_target, scope, requested_frame)}"
-            )
-        lines.append("  JSON: .ldr/last.json frame_index")
-        return "\n".join(_bounded(lines, max_lines))
-
-    lines = [
-        f"INSPECTED FRAMES: {len(nodes)} matched selector {requested_frame!r}"
-        if len(nodes) > 1
-        else "INSPECTED FRAME"
-    ]
-    for idx, node in enumerate(nodes, 1):
-        if len(nodes) > 1:
-            lines.append(f"--- [{idx}/{len(nodes)}] {node.frame_id} ---")
-        else:
-            lines.append(f"{node.frame_id}")
-        lines.append(_sig(node, False))
-        if node.timing is not None:
-            timing = node.timing
-            suffix = " (through recorder stop)" if not timing["complete"] else ""
-            lines.append(
-                f"  Time in ms · elapsed {timing['elapsed_ms']:.2f} · own {timing['own_ms']:.2f} "
-                f"· children {timing['children_ms']:.2f} · suspended {timing['suspended_ms']:.2f}{suffix}"
-            )
-        if frame_index:
-            parent = next(
-                (
-                    frame.get("parent_id")
-                    for frame in frame_index.get("frames", [])
-                    if frame.get("frame_id") == node.frame_id
-                ),
-                None,
-            )
-            if parent:
-                lines.append(f"  parent: {parent}")
-        lines.append("")
-        lines.append("CALLS IN FRAME")
-        if not node.children:
-            lines.append("(no traced Python calls in this frame)")
-        for child in node.children[-30:]:
-            lines.append(f"    {_sig(child, False)}  [{child.frame_id}]")
-        if len(node.children) > 30:
-            lines.append(f"[{len(node.children) - 30} earlier calls omitted]")
-        lines.append("")
-        lines.append("STATE TRANSITIONS")
-        if not node.state_steps:
-            lines.append("(no Python local-state transitions were captured)")
-        meaningful_steps = []
-        for step in node.state_steps:
-            statement = (step.get("statement") or "").strip()
-            control_flow = statement.startswith(
-                (
-                    "if ",
-                    "elif ",
-                    "else",
-                    "for ",
-                    "async for ",
-                    "while ",
-                    "match ",
-                    "case ",
-                    "return ",
-                    "raise ",
-                    "yield ",
-                )
-            )
-            mutation = any(
-                marker in statement
-                for marker in (".add(", ".append(", ".extend(", ".put(", ".put_nowait(")
-            )
-            if step.get("changes") or control_flow or mutation:
-                meaningful_steps.append(step)
-        hidden_steps = len(node.state_steps) - len(meaningful_steps)
-        for step in meaningful_steps:
-            statement = step.get("statement") or "<source unavailable>"
-            lines.append(f"{step.get('line', '?')} | {statement}")
-            for change in step.get("changes", []):
-                lines.append(
-                    f"    {change.get('name')}: {change.get('before')} "
-                    f"-> {change.get('after')}"
-                )
-        if hidden_steps:
-            lines.append(f"[{hidden_steps} low-signal state step(s) hidden]")
-        if node.state_truncated:
-            lines.append("[state-step budget reached; remaining transitions omitted]")
-        if command_target:
-            wildcard = f"{node.code_id}#*"
-            lines.extend(
-                (
-                    "",
-                    "ALL RECORDED CALLS OF THIS FUNCTION",
-                    f"  {_inspection_command(command_target, scope, wildcard)}",
-                )
-            )
-    return "\n".join(_bounded(lines, max_lines))

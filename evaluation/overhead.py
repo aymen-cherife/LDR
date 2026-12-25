@@ -122,7 +122,7 @@ def pytest_fixture(work, name, version, paths, passthrough, github=None, package
     python = bench_python(work)
     root = unpack(work, python, package or name, version, github)
     plain = [python, "-m", "pytest", *paths, "-q", "-p", "no:cacheprovider", *passthrough]
-    traced = [python, "-m", "ldr", "pytest", *paths, "--", "-p", "no:cacheprovider", *passthrough]
+    traced = [python, "-m", "ldr", "run", *paths, "--", "-p", "no:cacheprovider", *passthrough]
     return root, plain, traced
 
 
@@ -243,7 +243,7 @@ def noise(name, fixture, env):
     clean(root)
     timed(traced, root, env)
     timed(traced, root, env)
-    reference = read_result(root / ".ldr" / "last.json").get("status", {}).get("reference") or {}
+    reference = read_result(root / ".ldr" / "latest/result.json").get("status", {}).get("reference") or {}
     detail = reference.get("changed_detail", {})
     return {
         "fixture": name,

@@ -115,9 +115,10 @@ def test_status_shows_progress_then_the_result_the_exit_code_and_the_end_of_the_
     running = ldr(tmp_path, "status", expected=0).stdout
     assert "running" in running and "call(s) recorded" in running and "slowdown" not in running
     waiter.communicate(timeout=120)
-    done = ldr(tmp_path, "status", directory.name, expected=0).stdout
-    assert "finished" in done and "exit code 0" in done and "end of output:" in done and "finished" in done.split("end of output:")[1]
-    assert "stored run:" in done
+    done = ldr(tmp_path, "status", expected=0).stdout
+    assert done == (tmp_path/'.ldr/latest/result.txt').read_text()
+    assert state_of(directory)['exit_code'] == 0
+    assert 'finished' in (directory/'stdout.log').read_text()
 
 
 def test_a_run_whose_program_is_killed_is_marked_by_the_supervisor(tmp_path):
@@ -148,15 +149,17 @@ def test_status_without_runs_says_so(tmp_path):
     assert result.returncode == 2 and "No runs recorded here." in result.stderr
 
 
-def test_status_does_not_select_an_owning_result_directory_without_supervisor_state(tmp_path):
+def test_status_does_not_select_an_owning_result_directory_without_supervisor_state(tmp_path, capsys):
     from ldr import status
     supervisor = tmp_path / "runs" / "supervisor"
     result = tmp_path / "runs" / "owned-result"
     supervisor.mkdir(parents=True)
     result.mkdir()
     (supervisor / "state.json").write_text(json.dumps({"state": "finished", "store_run_id": "owned-result"}))
-    (result / "last.json").write_text("{}")
+    (result / "result.json").write_text("{}")
     os.utime(supervisor, (1, 1))
     os.utime(result, (2, 2))
-    assert status._find(str(tmp_path), None) == str(supervisor)
-    assert status._find(str(tmp_path), "owned-result") == str(supervisor)
+    (tmp_path/'latest').mkdir()
+    (tmp_path/'latest/result.txt').write_text('LATEST RESULT\n')
+    assert status.main([], str(tmp_path)) == 0
+    assert capsys.readouterr().out == 'LATEST RESULT\n'

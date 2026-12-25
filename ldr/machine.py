@@ -45,8 +45,9 @@ class Problem:
 
     def line(self) -> str:
         extra = ""
-        if self.windows or self.linux:
-            extra = f" - stop: Windows `{self.windows}`  Linux `{self.linux}`"
+        command = self.windows if WINDOWS else self.linux
+        if command:
+            extra = f" - stop: `{command}`"
         return f"- {self.text}{extra}"
 
     def data(self) -> dict:
@@ -72,6 +73,17 @@ class Report:
         if first_call_s is not None:
             self.facts["first_call_s"] = first_call_s
         self.processes = []
+        parents = {pid: parent for pid, parent, _ in list_processes()}
+        callers = set()
+        caller = parents.get(os.getpid(), os.getppid())
+        while caller and caller not in callers:
+            callers.add(caller)
+            caller = parents.get(caller)
+        for problem in self.problems:
+            if problem.number in callers:
+                problem.windows = problem.linux = None
+                if "caller" not in problem.text:
+                    problem.text += " - caller"
         if self.sample:
             ours = _ldr_pids(scan_runs(self.ldr_dir)) if self.ldr_dir else {os.getpid()}
             identities = self.sample.get("identities")
@@ -80,7 +92,7 @@ class Report:
             for pid, percent in sorted(self.sample["processes"].items(), key=lambda item: -item[1]):
                 identity = identities.get(pid) if identities is not None else process_identity(pid)
                 self.processes.append({
-                    "pid": pid, "name": names.get(pid, "?"), "percent_of_one_core": percent, "ldr": pid in ours,
+                    "pid": pid, "name": names.get(pid, "?"), "percent_of_one_core": percent, "ldr": pid in ours, "caller": pid in callers,
                     "started": time.strftime("%d %b %H:%M", time.localtime(identity[0])) if identity else "?",
                 })
         self.facts["processes"] = self.processes
@@ -129,10 +141,13 @@ class Report:
         lines = []
         for item in shown:
             label = f"  {item['name']} (process {item['pid']}, started {item['started']}) {item['percent_of_one_core']:.0f}% of one core"
-            if item["ldr"]:
+            if item.get("caller"):
+                lines.append(label + " - caller")
+            elif item["ldr"]:
                 lines.append(label + " - LDR")
             else:
-                lines.append(label + f" - stop: Windows `taskkill /PID {item['pid']} /F`  Linux `kill {item['pid']}`")
+                command = f"taskkill /PID {item['pid']} /F" if WINDOWS else f"kill {item['pid']}"
+                lines.append(label + f" - stop: `{command}`")
         if self.context == "run" and len(self.processes) > len(shown):
             lines.append(f"  and {len(self.processes) - len(shown)} more: ldr check_machine lists them all")
         return lines
@@ -438,7 +453,7 @@ def scan_runs(ldr_dir: str) -> dict:
             with open(os.path.join(directory, "state.json"), encoding="utf-8") as handle:
                 state = json.load(handle)
         except (OSError, ValueError):
-            if any(os.path.isfile(os.path.join(directory, result + ".json")) for result in ("last", "rerun")):
+            if any(os.path.isfile(os.path.join(directory, result + ".json")) for result in ("result", "rerun")):
                 continue  # Authoritative result directory, without a supervisor.
             result["unstarted"].append(directory)  # no state yet: a run that is starting (or a launch that failed)
             continue
@@ -600,9 +615,21 @@ def check(ldr_dir: str, *, keep: int, context: str = "alone", fix: bool = True, 
         report.problems.append(Problem("dead_run", f"run {os.path.basename(directory)} died without a result"))
     # the database
     database = os.path.join(ldr_dir, "traces.sqlite3")
+    layout_error = None
+    layout_checked = True
+    if os.path.exists(database):
+        try:
+            from pathlib import Path
+            from .sqlite_store import _validate_layout
+            _validate_layout(Path(database))
+        except (ValueError, OSError, sqlite3.Error) as error:
+            layout_checked = False
+            if getattr(error, "sqlite_errorcode", 0) & 255 not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                layout_error = str(error)
+                report.problems.append(Problem("database_layout", layout_error))
     stored = beyond = 0
     size = 0
-    if os.path.exists(database):
+    if os.path.exists(database) and layout_error is None:
         size = os.path.getsize(database) + (os.path.getsize(database + "-wal") if os.path.exists(database + "-wal") else 0)
         facts["database_mb"] = round(size / 2**20)
         locked = _database_locked(database, exclusive=not scan["live"])
@@ -652,7 +679,7 @@ def check(ldr_dir: str, *, keep: int, context: str = "alone", fix: bool = True, 
         _python_start(report)
     _antivirus(ldr_dir, report)
     # fixes (LDR's own leftovers only)
-    if fix:
+    if fix and layout_error is None and layout_checked:
         clean_dead(ldr_dir, scan, report, rows=context == "alone")
         if context == "alone" and beyond:
             from . import previous
@@ -869,9 +896,9 @@ def save(ldr_dir: str, report: Report, *, merge_after: float | None = None,
             atomic_json(path, report.data())
             if run_id is None:
                 return
-            path = os.path.join(ldr_dir, "runs", run_id, "last.json")
+            path = os.path.join(ldr_dir, "runs", run_id, "result.json")
             full_characters = merge_machine(path, run_id, report.data())
-            latest = os.path.join(ldr_dir, "last.json")
+            latest = os.path.join(ldr_dir, "latest", "result.json")
             with open(latest, encoding="utf-8") as handle:
                 current = json.load(handle)
             if current.get("status", {}).get("run_id") == run_id:
@@ -880,7 +907,7 @@ def save(ldr_dir: str, report: Report, *, merge_after: float | None = None,
                 reference = (current.get("summary") or {}).get("full_result")
                 if reference is not None:
                     reference["characters"] = full_characters
-                atomic_json(path, bounded_result(current, ldr_dir, os.path.join(ldr_dir, "runs", run_id, "last.json")))
+                atomic_json(path, bounded_result(current, ldr_dir, os.path.join(ldr_dir, "runs", run_id, "result.json")))
     except (OSError, ValueError) as error:
         publication_error(run_id or "unknown", path, error)
 

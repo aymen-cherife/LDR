@@ -108,7 +108,7 @@ def test_streamed_addresses_use_integers_but_store_the_same_paths(tmp_path, monk
 
     monkeypatch.setattr(CallStream, "start", observe)
     root = Path(gen.__file__).parent
-    recorder = Recorder([root], project_root=root, build_tree=False)
+    recorder = Recorder([root], project_root=root)
     store = TraceStore.start(tmp_path, {"runner": "pytest", "target": "test_gen.py"}, 1, 30)
     recorder.call_stream = CallStream(store, "main")
     test_id = "test_gen.py::test_case"

@@ -45,7 +45,7 @@ def one(root: Path, command: list[str], env: dict) -> dict:
         supervisor, = [json.loads(item.read_text(encoding="utf-8")) for item in path.glob("supervisor-*.json")]
 
     ldr = root / ".ldr"
-    status = read_result(ldr / "last.json")["status"]
+    status = read_result(ldr / "latest/result.json")["status"]
     states = [json.loads(path.read_text(encoding="utf-8")) for path in (ldr / "runs").glob("*/state.json")]
     state, = [row for row in states if row.get("store_run_id") == status["run_id"]]
     timing = status["timing"]
@@ -71,6 +71,26 @@ def one(root: Path, command: list[str], env: dict) -> dict:
     }
 
 
+def versioned_one(checkout, work, fixture, root):
+    """Each revision owns its command and result reader; no old-name aliases."""
+    checkout = Path(checkout).resolve()
+    provider = checkout / "evaluation" / "run_phases.py"
+    if not provider.is_file():
+        raise FileNotFoundError(f"Selected checkout has no phase measurement tool: {provider}")
+    code = ("import json,sys; from pathlib import Path; "
+            "checkout,work,fixture,expected=sys.argv[1:]; "
+            "sys.path[:0]=[checkout, str(Path(checkout)/'evaluation')]; "
+            "import overhead,run_phases; "
+            "root,_,command=overhead.build(Path(work),fixture); "
+            "assert root.resolve()==Path(expected).resolve(), 'fixture paths differ between revisions'; "
+            "print(json.dumps(run_phases.one(root,command,overhead.environment(Path(checkout),root))))")
+    output = processes.check_output([sys.executable, "-c", code, str(checkout), str(work), fixture, str(root)], text=True)
+    lines = output.splitlines()
+    if len(lines)>1:
+        print("\n".join(lines[:-1]), file=sys.stderr)
+    return json.loads(lines[-1])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkout", action="append", required=True, metavar="LABEL=PATH")
@@ -87,7 +107,7 @@ def main() -> int:
             env = overhead.environment(path, root)
             overhead.clean(root)
             for run in ("first", "second"):
-                row = one(root, traced, env)
+                row = versioned_one(path, work, name, root)
                 print(json.dumps({
                     "checkout": label, "commit": commit, "fixture": name, "run": run, "pythonhashseed": HASH_SEED,
                     "platform": platform.platform(), "mode": "default", **row,

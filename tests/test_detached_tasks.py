@@ -15,7 +15,7 @@ def test_streaming_detached_task_keeps_its_inherited_address(tmp_path, failure):
               'async def parent():\n return asyncio.create_task(child())\n'
               'async def main():\n job=await parent()\n return await job\n')
     exec(compile(source, str(tmp_path / 'program.py'), 'exec'), functions)
-    recorder = Recorder([str(tmp_path)], project_root=str(tmp_path), build_tree=False)
+    recorder = Recorder([str(tmp_path)], project_root=str(tmp_path))
     store = TraceStore.start(tmp_path / '.ldr', {'runner': 'run', 'target': 'program.py'}, 1000, 30)
     recorder.call_stream = CallStream(store, 'main')
     recorder.start()

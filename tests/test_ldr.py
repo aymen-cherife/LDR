@@ -8,17 +8,9 @@ import threading
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ldr.diff import (  # noqa: E402
-    DOWNSTREAM,
-    INPUT_CHANGED,
-    ORIGIN,
-    diff_tree,
-    mark_unstable,
-    node_hash,
-)
 from ldr.node import Node, capture  # noqa: E402
-from ldr.render import render_diff, render_run, tree  # noqa: E402
-from ldr.tracer import Recorder  # noqa: E402
+from ldr.render import render_run, tree  # noqa: E402
+from recorded_calls import Recorder  # noqa: E402
 from ldr import processes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -191,41 +183,12 @@ def test_capture_never_raises():
 # --- hashing and diff -----------------------------------------------
 
 
-def test_hash_ignores_timing():
-    a = Node("f", {"x": "1"}, out="2", ms=1.0)
-    b = Node("f", {"x": "1"}, out="2", ms=999.0)
-    assert node_hash(a) == node_hash(b)
 
 
-def test_hash_changes_on_behaviour():
-    a = Node("f", {"x": "1"}, out="2")
-    b = Node("f", {"x": "1"}, out="3")
-    assert node_hash(a) != node_hash(b)
 
 
-def test_diff_marks_the_edited_function_as_origin():
-    old = Node("checkout", {"n": "1"}, out="105.6")
-    old.children = [Node("tax", {"a": "96"}, out="105.6"), Node("ship", {"t": "105.6"}, out="0")]
-    new = Node("checkout", {"n": "1"}, out="113.1")
-    new.children = [Node("tax", {"a": "96"}, out="105.6"), Node("ship", {"t": "96.0"}, out="7.5")]
-
-    changes = diff_tree(old, new)
-    by_path = {c.path.split(" > ")[-1]: c.kind for c in changes}
-    assert by_path["checkout"] == ORIGIN
-    assert by_path["ship"] == INPUT_CHANGED
-    assert "tax" not in by_path  # untouched must stay silent
 
 
-def test_diff_marks_caller_downstream_when_callee_changed():
-    old = Node("top", {}, out="10")
-    old.children = [Node("inner", {}, out="10")]
-    new = Node("top", {}, out="11")
-    new.children = [Node("inner", {}, out="11")]
-
-    changes = diff_tree(old, new)
-    kinds = {c.path.split(" > ")[-1]: c.kind for c in changes}
-    assert kinds["inner"] == ORIGIN
-    assert kinds["top"] == DOWNSTREAM
 
 
 def test_identical_runs_produce_no_diff():
@@ -233,7 +196,9 @@ def test_identical_runs_produce_no_diff():
 
     r1 = record(lambda: b.outer(3))
     r2 = record(lambda: b.outer(3))
-    assert diff_tree(r1.roots[0], r2.roots[0]) == []
+    def evidence(rec):
+        return [(n.frame_id, n.in_fp, n.out_fp, n.error) for root in rec.roots for n in root.walk()]
+    assert evidence(r1) == evidence(r2)
 
 
 def test_nondeterminism_is_detected_and_still_compared_with_a_note():
@@ -244,31 +209,11 @@ def test_nondeterminism_is_detected_and_still_compared_with_a_note():
 
     r1 = record(lambda: nd.pipeline())
     r2 = record(lambda: nd.pipeline())
-    mark_unstable(r1.roots[0], r2.roots[0])
-
-    unstable = [n.name for n in r1.roots[0].walk() if n.unstable]
-    assert "stamp" in unstable
-    assert "pure" not in unstable
-
-    r3 = record(lambda: nd.pipeline())
-    changes = diff_tree(r1.roots[0], r3.roots[0])
-    assert changes  # nothing is left out
-    stamp = [c for c in changes if c.name == "stamp"]
-    assert stamp and all(c.varied for c in stamp)  # the note applies
-    assert not [c for c in changes if c.name == "pure"]
-
-
-def test_a_varying_child_is_the_origin_and_its_parent_only_downstream():
-    import fixtures.nondet as nd
-
-    r1 = record(lambda: nd.pipeline())
-    r2 = record(lambda: nd.pipeline())
-    mark_unstable(r1.roots[0], r2.roots[0])
-    r3 = record(lambda: nd.pipeline())
-    changes = diff_tree(r1.roots[0], r3.roots[0])
-    origins = [c for c in changes if c.kind == ORIGIN]
-    assert origins and all(c.varied for c in origins)  # an origin only where the value varied
-    assert all(c.name == "stamp" for c in origins)
+    def tokens(rec):
+        return {node.name: node.out_fp for root in rec.roots for node in root.walk()}
+    first, second = tokens(r1), tokens(r2)
+    assert first['stamp'] != second['stamp']
+    assert first['pure'] == second['pure']
 
 
 # --- render ---------------------------------------------------------
@@ -328,13 +273,6 @@ def test_agent_render_has_no_ansi():
     assert "\033[" not in render_run(rec.roots, color=False)
 
 
-def test_diff_render_leads_with_origin():
-    old = Node("top", {}, out="10")
-    old.children = [Node("inner", {}, out="10")]
-    new = Node("top", {}, out="11")
-    new.children = [Node("inner", {}, out="11")]
-    text = render_diff(diff_tree(old, new))
-    assert text.index("CHANGED HERE") < text.index("downstream")
 
 
 def test_serialization_round_trip():
@@ -342,7 +280,7 @@ def test_serialization_round_trip():
 
     rec = record(lambda: b.outer(3))
     d = rec.roots[0].to_dict()
-    assert node_hash(Node.from_dict(d)) == node_hash(rec.roots[0])
+    assert Node.from_dict(d).to_dict() == d
 
 
 # --- end to end -----------------------------------------------------
@@ -356,8 +294,8 @@ def test_cli_run_writes_output_file(tmp_path):
         cwd=tmp_path, env=env, capture_output=True, text=True,
     )
     assert r.returncode == 0, r.stderr
-    assert (tmp_path / ".ldr" / "last.txt").exists()
-    assert "compute" in (tmp_path / ".ldr" / "last.txt").read_text()
+    assert (tmp_path / ".ldr" / "latest/result.txt").exists()
+    assert "compute" in (tmp_path / ".ldr" / "latest/result.txt").read_text()
 
 
 def test_cli_pytest_mode_traces_the_code_under_test(tmp_path):
@@ -367,53 +305,22 @@ def test_cli_pytest_mode_traces_the_code_under_test(tmp_path):
         "from lib import add\n\ndef test_add():\n    assert add(1, 2) == 3\n"
     )
     r = processes.run(
-        [sys.executable, "-m", "ldr.cli", "pytest", str(tmp_path / "test_lib.py"),
+        [sys.executable, "-m", "ldr.cli", "run", str(tmp_path / "test_lib.py"),
          "--only", str(tmp_path)],
         cwd=tmp_path, env=env, capture_output=True, text=True,
     )
     assert r.returncode == 0, r.stderr
-    out = (tmp_path / ".ldr" / "last.txt").read_text()
+    out = (tmp_path / ".ldr" / "latest/result.txt").read_text()
     assert "add(a=1, b=2) -> 3" in out, out
 
 
 # --- regression guards from real-bug findings -----------------------
 
 
-def test_test_frames_never_outrank_source_frames():
-    """An AssertionError in the test is the symptom, not the origin.
-    It outranked the real behaviour change on every tqdm bug until
-    _is_test moved to the front of the sort key."""
-    from ldr.diff import rank
-
-    src = Node("mod.compute", {"x": "1"}, out="9")
-    cs = diff_tree(
-        Node("test_thing", {}, out="None", children=[Node("mod.compute", {"x": "1"}, out="8")]),
-        Node("test_thing", {}, error="AssertionError", children=[src]),
-    )
-    ordered = sorted(cs, key=rank)
-    assert "test_" not in ordered[0].path.split(" > ")[-1]
 
 
-def test_nested_test_helper_counts_as_test_code():
-    from ldr.diff import _is_test
-
-    assert _is_test("test_bool.<locals>.internal.<locals>.get_bool_for_tqdm")
-    assert not _is_test("tqdm.format_meter")
 
 
-def test_children_are_aligned_by_name_not_index():
-    """One inserted call must not make every later sibling report as
-    changed."""
-    old = Node("top", {}, out="1")
-    old.children = [Node("a", {}, out="1"), Node("b", {}, out="2"), Node("c", {}, out="3")]
-    new = Node("top", {}, out="1")
-    new.children = [
-        Node("a", {}, out="1"), Node("x", {}, out="9"),
-        Node("b", {}, out="2"), Node("c", {}, out="3"),
-    ]
-    changes = diff_tree(old, new)
-    names = {c.path.split(" > ")[-1] for c in changes if c.kind in ("added", "removed")}
-    assert names == {"x"}, names
 
 
 def test_failing_node_shows_all_arguments():
@@ -449,39 +356,8 @@ def test_module_mode_traces_unittest():
     assert callable(_main)
 
 
-def test_call_chain_shows_real_nesting_not_flat_list():
-    """The chain view must show actual parent/child call structure,
-    not the flat `[LABEL] a > b > c` text list."""
-    from ldr.render import render_call_chain
-
-    old = Node("top", {}, out="1")
-    old.children = [Node("mid", {}, out="1")]
-    old.children[0].children = [Node("leaf", {}, out="1")]
-    new = Node("top", {}, out="1")
-    new.children = [Node("mid", {}, out="1")]
-    new.children[0].children = [Node("leaf", {}, out="2")]
-
-    changes = diff_tree(old, new)
-    out = render_call_chain([new], changes)
-    lines = out.splitlines()
-    # leaf must be indented further than mid, which must be indented
-    # further than top - that IS the call structure.
-    depth = {l.strip().split("(")[0]: len(l) - len(l.lstrip()) for l in lines}
-    assert depth["top"] < depth["mid"] < depth["leaf"]
 
 
-def test_call_chain_drops_branches_with_no_change():
-    from ldr.render import render_call_chain
-
-    old = Node("top", {}, out="1")
-    old.children = [Node("changed", {}, out="1"), Node("untouched", {}, out="5")]
-    new = Node("top", {}, out="1")
-    new.children = [Node("changed", {}, out="2"), Node("untouched", {}, out="5")]
-
-    changes = diff_tree(old, new)
-    out = render_call_chain([new], changes)
-    assert "changed" in out
-    assert "untouched" not in out
 
 
 # --- regression guards from the LedgerFox self-test session ---------
@@ -529,7 +405,7 @@ def test_entry_file_failure_is_never_hidden_by_only(tmp_path):
 
     miss_first_state_read(tmp_path, env)
     r = processes.run(
-        [sys.executable, "-m", "ldr.cli", "pytest", str(test_file),
+        [sys.executable, "-m", "ldr.cli", "run", str(test_file),
          "--only", str(lib)],  # scope excludes the test file on purpose
         cwd=tmp_path, env=env, capture_output=True, text=True,
     )
@@ -558,7 +434,7 @@ def test_collection_failure_gets_an_honest_note_not_a_silent_pass(tmp_path):
     )
     env = dict(os.environ, PYTHONPATH=os.path.dirname(HERE))
     r = processes.run(
-        [sys.executable, "-m", "ldr.cli", "pytest", str(test_file),
+        [sys.executable, "-m", "ldr.cli", "run", str(test_file),
          "--only", str(tmp_path)],
         cwd=tmp_path, env=env, capture_output=True, text=True,
     )
@@ -599,12 +475,44 @@ def test_a_failing_pytest_run_after_an_edit_names_the_changed_function(tmp_path)
         "from m import top\n\ndef test_top():\n    assert top(5) == 11\n" % tmp_path
     )
     run = lambda: processes.run(  # noqa: E731
-        [sys.executable, "-m", "ldr.cli", "pytest", str(tmp_path / "t.py"), "--only", str(tmp_path)],
+        [sys.executable, "-m", "ldr.cli", "run", str(tmp_path / "t.py"), "--only", str(tmp_path)],
         cwd=tmp_path, env=env, capture_output=True, text=True,
     )
     assert run().returncode == 0
     src.write_text("def inner(x):\n    return x * 3\ndef top(x):\n    return inner(x) + 1\n")
     result = run()
     assert result.returncode == 1, result.stderr
-    out = (tmp_path / ".ldr" / "last.txt").read_text()
+    out = (tmp_path / ".ldr" / "latest/result.txt").read_text()
     assert "CHANGED:" in out and "m.py:inner" in out
+
+
+def test_hash_ignores_timing():
+    from ldr.call_stream import _prepare_call_python
+    from ldr.fingerprint import fingerprint
+    node = Node('f', in_fp={'x':fingerprint(1)}, out_fp=fingerprint(2), ms=1)
+    before = _prepare_call_python(node.in_fp, {}, node.out_fp, node.error)
+    node.ms = 999
+    node.timing = {'elapsed_ms':999, 'own_ms':999, 'children_ms':0}
+    assert _prepare_call_python(node.in_fp, {}, node.out_fp, node.error) == before
+
+
+def test_hash_changes_on_behaviour():
+    from ldr.call_stream import _prepare_call_python
+    from ldr.fingerprint import fingerprint
+    a = _prepare_call_python({'x':fingerprint(1)}, {}, fingerprint(2), None)
+    b = _prepare_call_python({'x':fingerprint(1)}, {}, fingerprint(3), None)
+    assert a[-1] != b[-1]
+
+
+def test_test_frames_never_outrank_source_frames():
+    from ldr.suggest import rank_inspections
+    source = Node('mod.compute', {'x':'1'}, out='9', frame_id='test.py:test_thing#1/mod.py:compute#1')
+    root = Node('test_thing', error='AssertionError', children=[source], frame_id='test.py:test_thing#1')
+    ordered = rank_inspections([root], {'frames':[{'frame_id':root.frame_id,'id':1},{'frame_id':source.frame_id,'id':2}]})
+    assert ordered and ordered[0]['function'] == 'mod.compute'
+
+
+def test_nested_test_helper_counts_as_test_code():
+    from ldr.suggest import _is_direct_test
+    assert _is_direct_test(Node('test_bool.<locals>.internal.<locals>.get_bool_for_tqdm'))
+    assert not _is_direct_test(Node('tqdm.format_meter'))

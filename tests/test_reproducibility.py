@@ -32,7 +32,7 @@ def ldr(project, *args, env=None, expected=0):
 
 
 def report(project):
-    return json.loads((project / ".ldr" / "last.json").read_text(encoding="utf-8"))
+    return json.loads((project / ".ldr" / "latest/result.json").read_text(encoding="utf-8"))
 
 
 # --- rule 6
@@ -232,7 +232,7 @@ def test_three():
 
 def test_the_test_order_and_random_state_are_recorded_per_test(tmp_path):
     (tmp_path / "test_things.py").write_text(TESTS, encoding="utf-8")
-    result = ldr(tmp_path, "pytest", "test_things.py")
+    result = ldr(tmp_path, "run", "test_things.py")
     info = report(tmp_path)["status"]["reproducibility"]
     assert info["tests"] == {"recorded": 3, "order": "recorded"}
     assert info["random"] == {"owner": "ldr", "state": "recorded per test"}
@@ -254,7 +254,7 @@ def test_the_test_order_and_random_state_are_recorded_per_test(tmp_path):
 def test_each_worker_records_its_own_order(tmp_path):
     pytest.importorskip("xdist")
     (tmp_path / "test_things.py").write_text(TESTS, encoding="utf-8")
-    ldr(tmp_path, "pytest", "test_things.py", "--", "-n", "2")
+    ldr(tmp_path, "run", "test_things.py", "--", "-n", "2")
     with sqlite3.connect(tmp_path / ".ldr" / "traces.sqlite3") as connection:
         rows = connection.execute("SELECT worker, position, node_id FROM run_tests").fetchall()
     assert sorted(row[2] for row in rows) == sorted(f"test_things.py::test_{n}" for n in ("one", "two", "three"))

@@ -52,8 +52,8 @@ def test_the_untraced_time_is_recorded_and_never_shown_to_the_agent(tmp_path):
     assert timed.returncode == 0, timed.stdout + timed.stderr
     result = ldr(tmp_path, "run", "app.py")
     assert result.returncode == 0, result.stdout + result.stderr
-    shown = result.stdout + result.stderr + (tmp_path / ".ldr" / "last.txt").read_text(encoding="utf-8")
-    shown += (tmp_path / ".ldr" / "last.json").read_text(encoding="utf-8")
+    shown = result.stdout + result.stderr + (tmp_path / ".ldr" / "latest/result.txt").read_text(encoding="utf-8")
+    shown += (tmp_path / ".ldr" / "latest/result.json").read_text(encoding="utf-8")
     for word in ("slowdown", "baseline", "untraced", "HOT FUNCTIONS"):
         assert word.lower() not in shown.lower(), word
 

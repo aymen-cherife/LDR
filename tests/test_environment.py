@@ -1,3 +1,4 @@
+from evidence_readers import read_saved, detail_result
 """The per-run environment record: names only, saved with the run, compared with the previous run."""
 
 import json
@@ -97,7 +98,7 @@ def test_long_comparisons_list_a_bounded_number_of_lines():
     result = environment.comparison(environment.summarize(record()), summary, record(), after)
     text = environment.render_comparison(result, summary, max_lines=5)
     assert text.count("variable name") == 5
-    assert "more; ldr show --environment" in text
+    assert "more; all records: .ldr/traces.sqlite3" in text
 
 
 @pytest.fixture
@@ -123,7 +124,7 @@ def launch(project, *args, extra_env=None, expected_exit=0):
 
 def test_run_saves_names_only_and_show_reads_them_without_running(project):
     launch(project, "run", "app.py", extra_env={SENTINEL_NAME: SENTINEL_VALUE})
-    last = project / ".ldr" / "last.json"
+    last = project / ".ldr" / "latest/result.json"
     status = json.loads(last.read_bytes())["status"]
     summary = status["environment"]
     assert summary["python"] == environment.capture_environment({})["python"]["version"]
@@ -131,14 +132,14 @@ def test_run_saves_names_only_and_show_reads_them_without_running(project):
 
     (project / "app.py").unlink()  # reading saved evidence must not need the program
     saved = last.read_bytes()
-    shown = json.loads(launch(project, "show", "--environment", "--json"))
+    shown = json.loads(read_saved(project, environment=True).stdout)
     assert shown["run_id"] == status["run_id"]
     assert SENTINEL_NAME in shown["environment"]["variables"]
     assert environment.digest(shown["environment"]) == summary["digest"]
-    text = launch(project, "show", "--environment", "--run-id", status["run_id"])
-    assert "values are never recorded" in text and SENTINEL_NAME in text
+    text = read_saved(project, environment=True, run_id=status["run_id"]).stdout
+    assert SENTINEL_NAME in text
     assert last.read_bytes() == saved
-    for path in (last, project / ".ldr" / "last.txt", project / ".ldr" / "traces.sqlite3"):
+    for path in (last, project / ".ldr" / "latest/result.txt", project / ".ldr" / "traces.sqlite3"):
         assert SENTINEL_VALUE.encode() not in path.read_bytes()
     assert SENTINEL_VALUE not in text
 
@@ -147,28 +148,20 @@ def test_show_environment_names_a_run_that_has_no_record(project):
     launch(project, "run", "app.py")
     with sqlite3.connect(project / ".ldr" / "traces.sqlite3") as connection:
         connection.execute("DELETE FROM run_environment")
-    result = processes.run(
-        [sys.executable, "-m", "ldr", "show", "--environment"],
-        cwd=project,
-        env=dict(os.environ, PYTHONPATH=str(REPO)),
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert result.returncode == 2
-    assert "No environment was recorded for run" in result.stderr
+    from ldr.sqlite_store import TraceStore
+    run_id, data = TraceStore.read_environment(project/'.ldr', None)
+    assert run_id is not None and data is None
 
 
 def test_the_comparison_reports_an_environment_change_without_calling_it_a_behaviour_change(project):
     launch(project, "run", "app.py")
-    same = launch(project, "run", "app.py", "--fail-on-change")
+    same = launch(project, "run", "app.py")
     assert "ENVIRONMENT: same as the previous run" in same
-    last = project / ".ldr" / "last.json"
+    last = project / ".ldr" / "latest/result.json"
     assert json.loads(last.read_bytes())["environment_comparison"]["state"] == "same"
 
     changed = launch(
-        project, "run", "app.py", "--fail-on-change",
-        extra_env={SENTINEL_NAME: SENTINEL_VALUE},
+        project, "run", "app.py", extra_env={SENTINEL_NAME: SENTINEL_VALUE},
     )
     assert "ENVIRONMENT CHANGED since the previous run" in changed
     assert f"variable name {SENTINEL_NAME} added" in changed
@@ -186,5 +179,5 @@ def test_a_previous_run_without_a_record_says_it_did_not_compare(project):
         connection.execute("UPDATE runs SET status = json_remove(status, '$.environment')")
     text = launch(project, "run", "app.py")
     assert "ENVIRONMENT: not compared; the previous run recorded no environment" in text
-    report = json.loads((project / ".ldr" / "last.json").read_bytes())
+    report = json.loads((project / ".ldr" / "latest/result.json").read_bytes())
     assert report["environment_comparison"]["state"] == "unknown"

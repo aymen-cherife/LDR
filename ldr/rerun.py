@@ -1,6 +1,6 @@
 """Phase 2 rules 9 to 11: get the detail that was not kept by rerunning one test.
 
-``ldr run --detail <address>`` finds the test that contains the address in the latest
+The internal run_detail API finds the test that contains the address in the latest
 recorded run, and reruns only that test with what the run recorded: the same hash seed,
 the same state of ``random`` and numpy, and (when pytest-randomly was active) the same
 seed. Every call of the rerun is compared with the original run's, and the rerun is
@@ -113,7 +113,7 @@ def rerun_arguments(invocation: dict, nodes: list[str], seed) -> list[str]:
             continue
         else:
             options.append(argument)
-    return ["pytest", *nodes, "--", *options, *reproduce.randomly_arguments(seed)]
+    return ["run", *nodes, "--", *options, *reproduce.randomly_arguments(seed)]
 
 
 def verified(status: dict) -> tuple[bool, str]:
@@ -225,7 +225,7 @@ def run_detail(
         print(f"{address} is not a call in run {source['run_id']}.")
         return 2
     if source["detail_kept"]:
-        print(f"Detail for {address} is already stored in run {source['run_id']}: ldr show {address}")
+        print(f"Detail for {address} is already stored in run {source['run_id']} in .ldr/traces.sqlite3 (TraceStore.read_call).")
         return 0
     runner = source["invocation"].get("runner")
     if is_script and runner == "pytest":
@@ -310,7 +310,7 @@ def run_detail(
         if ok:
             print(
                 f"RERUN VERIFIED ({how}): {summary}. Every call of {node or 'the script'} kept its detail; "
-                f"read it with: ldr show {address}"
+                f"address {address}; stored in .ldr/traces.sqlite3 (TraceStore.read_call)."
             )
             return 0
         if source["test_failed"] and code == 0:
@@ -320,7 +320,7 @@ def run_detail(
             )
             return 5
     advice = (
-        f"Record this test with full detail from the start: ldr pytest {node} --full={node}"
+        f"Record this test with full detail from the start: ldr run {node} --full={node}"
         if node else f"Record the script with full detail from the start: ldr run {source['invocation']['target']} --full"
     )
     time_like = None
@@ -362,7 +362,7 @@ def _mark(ldr_dir: str, run_id: str | None, matched: bool) -> None:
 def _latest_status(ldr_dir: str) -> dict:
     try:
         from .store import read_result
-        return read_result(os.path.join(ldr_dir, "rerun.json")).get("status", {})
+        return read_result(os.path.join(ldr_dir, "latest", "rerun.json")).get("status", {})
     except (OSError, ValueError) as error:
         from .store import ResultUnavailable
         if isinstance(error, ResultUnavailable):

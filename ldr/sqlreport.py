@@ -16,7 +16,6 @@ from contextlib import closing
 
 from .node import Node
 
-FRAME_LIMIT = 100_000  # frames listed in full; every frame that raised is listed beyond it
 TRACE_LIMIT = 400  # calls turned into nodes for the readable trace of a run that passed
 
 
@@ -108,7 +107,7 @@ def has_production_frame(per_function: dict, locations: dict, production_roots: 
 
 
 def frame_index(store, per_function: dict, locations: dict) -> dict:
-    """Frames in call order (the first FRAME_LIMIT and every one that raised) and per-function totals."""
+    """Every non-folded frame in call order and per-function totals."""
     frames: list[dict] = []
     total = 0
     sample: dict[str, list[str]] = {}
@@ -127,18 +126,17 @@ def frame_index(store, per_function: dict, locations: dict) -> dict:
                 samples.append(address)
             elif address and samples and address != samples[-1]:
                 samples[-1] = address
-            if total <= FRAME_LIMIT or error is not None:
-                file, line = locations.get(identity(function), ("", 0))
-                frames.append({
-                    "id": total,
-                    "frame_id": address,
-                    # An address is its parent's address plus one segment.
-                    "parent_id": address.rsplit("/", 1)[0] if parent is not None else None,
-                    "function": _qualname(function),
-                    "location": f"{file}:{line}" if file else "",
-                    "error": error,
-                    "handled": False,
-                })
+            file, line = locations.get(identity(function), ("", 0))
+            frames.append({
+                "id": total,
+                "frame_id": address,
+                # An address is its parent's address plus one segment.
+                "parent_id": address.rsplit("/", 1)[0] if parent is not None else None,
+                "function": _qualname(function),
+                "location": f"{file}:{line}" if file else "",
+                "error": error,
+                "handled": False,
+            })
     functions = []
     for function, (calls, errors) in per_function.items():
         file, line = locations.get(identity(function), ("", 0))
@@ -149,7 +147,6 @@ def frame_index(store, per_function: dict, locations: dict) -> dict:
             "location": f"{file}:{line}" if file else "",
             "recorded_calls": calls,
             "sample_frame_ids": sample.get(function, []),
-            "inspect_selector": f"{function}#*",
             "error_count": errors,
         })
     functions.sort(key=lambda item: (item["source_id"], item["location"], item["function"]))

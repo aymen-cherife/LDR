@@ -38,7 +38,7 @@ def payload(writer):
 def published(tmp_path, writer):
     source = payload(writer)
     cli._write_result('result', source, str(tmp_path), store=writer)
-    owned = tmp_path/'runs'/writer.run_id/'last.json'
+    owned = tmp_path/'runs'/writer.run_id/'result.json'
     return source, owned, json.loads(owned.read_text())
 
 
@@ -53,15 +53,15 @@ def test_sections_are_stored_once_and_reconstruct_canonical_bytes(tmp_path, writ
         assert document[name] == {'sqlite_section': name}
         assert info['characters'] > 0
     expected = {**source, **reader_metadata(), **capture_metadata()}
-    for path in (tmp_path/'last.json', owned):
+    for path in (tmp_path/'latest/result.json', owned):
         assert hashlib.sha256(canonical(store.read_result(path))).digest() == hashlib.sha256(canonical(expected)).digest()
     assert source == payload(writer)
     assert owned.stat().st_size < len(canonical(source)) // 10
     expected_preview, _ = summarize(expected)
-    actual_preview = json.loads((tmp_path/'last.json').read_text())
+    actual_preview = json.loads((tmp_path/'latest/result.json').read_text())
     for name in ('failures', 'findings'):
         assert actual_preview[name] == expected_preview[name]
-    assert len((tmp_path/'last.json').read_text()) < 30_000
+    assert len((tmp_path/'latest/result.json').read_text()) < 30_000
 
 
 @pytest.mark.parametrize("failure", [sqlite3.OperationalError("disk is full"), OSError("disk error"), EOFError("section connection closed")])
@@ -78,10 +78,10 @@ def test_no_reference_is_published_until_every_section_write_succeeds(tmp_path, 
     assert len(calls) == 2
     assert 'section_references' not in document
     assert canonical(document) == canonical({**source, **reader_metadata(), **capture_metadata()})
-    preview = json.loads((tmp_path/'last.json').read_text())
+    preview = json.loads((tmp_path/'latest/result.json').read_text())
     assert preview['summary']['whole_in']['stored'] is False
     assert 'complete result' in preview['summary']['whole_in']['note']
-    assert canonical(store.read_result(tmp_path/'last.json')) == canonical(document)
+    assert canonical(store.read_result(tmp_path/'latest/result.json')) == canonical(document)
 
 
 @pytest.mark.parametrize('missing', ['database', 'run', 'section'])
@@ -96,7 +96,7 @@ def test_unavailable_reference_names_run_and_never_returns_preview(tmp_path, wri
                 connection.execute('DELETE FROM runs WHERE id=?', (writer.run_id,))
             else:
                 connection.execute('DELETE FROM run_sections WHERE run_id=?', (writer.run_id,))
-    for path in (tmp_path/'last.json', owned):
+    for path in (tmp_path/'latest/result.json', owned):
         with pytest.raises(ValueError, match=writer.run_id):
             store.read_result(path)
     if missing == 'database':
@@ -108,7 +108,7 @@ def test_reference_cannot_load_another_runs_sections(tmp_path, writer):
     document['section_references']['run_id'] = 'another'
     owned.write_bytes(canonical(document))
     with pytest.raises(ValueError, match='another run'):
-        store.read_result(tmp_path/'last.json')
+        store.read_result(tmp_path/'latest/result.json')
 
 
 def test_machine_merge_preserves_reference_and_canonical_content(tmp_path, writer):
@@ -119,8 +119,8 @@ def test_machine_merge_preserves_reference_and_canonical_content(tmp_path, write
     assert before['section_references'] == after['section_references']
     expected = {**source, **reader_metadata(), **capture_metadata()}
     expected['status'] = {**source['status'], 'machine': report.data()}
-    assert canonical(store.read_result(tmp_path/'last.json')) == canonical(expected)
-    short = json.loads((tmp_path/'last.json').read_text())
+    assert canonical(store.read_result(tmp_path/'latest/result.json')) == canonical(expected)
+    short = json.loads((tmp_path/'latest/result.json').read_text())
     assert short['summary']['full_result']['characters'] == owned.stat().st_size
 
 
@@ -133,7 +133,7 @@ def test_retention_removes_sections_with_the_run(tmp_path, writer):
     with closing(sqlite3.connect(tmp_path/'traces.sqlite3')) as connection:
         assert connection.execute('SELECT count(*) FROM run_sections WHERE run_id=?', (writer.run_id,)).fetchone() == (0,)
     with pytest.raises((ValueError, OSError), match=writer.run_id):
-        store.read_result(tmp_path/'last.json')
+        store.read_result(tmp_path/'latest/result.json')
 
 
 def test_incomplete_publication_preserves_sections_and_bounded_preview(tmp_path, writer, monkeypatch):
@@ -149,10 +149,10 @@ def test_incomplete_publication_preserves_sections_and_bounded_preview(tmp_path,
     after = json.loads(owned.read_text())
     assert after['section_references'] == before['section_references']
     assert after['failures'] == {'sqlite_section': 'failures'}
-    full = store.read_result(tmp_path/'last.json')
+    full = store.read_result(tmp_path/'latest/result.json')
     assert full['failures'] == source['failures']
     assert full['status']['incomplete'] == failure
-    assert len((tmp_path/'last.json').read_text()) < 30_000
+    assert len((tmp_path/'latest/result.json').read_text()) < 30_000
 
 
 def test_rerun_discloses_unavailable_result_with_its_run_id(tmp_path, writer, capsys):
@@ -179,10 +179,10 @@ def test_concurrent_runs_keep_sections_and_machine_facts_with_their_owner(tmp_pa
             futures = [pool.submit(publish, value) for value in (writer, other)]
             originals = [future.result() for future in futures]
         for value, source in zip((writer, other), originals):
-            full = store.read_result(tmp_path/'runs'/value.run_id/'last.json')
+            full = store.read_result(tmp_path/'runs'/value.run_id/'result.json')
             assert full['failures'] == source['failures']
             assert full['status']['machine']['facts']['owner'] == value.run_id
-        assert store.read_result(tmp_path/'last.json')['status']['run_id'] == other.run_id
+        assert store.read_result(tmp_path/'latest/result.json')['status']['run_id'] == other.run_id
     finally:
         other.close()
 

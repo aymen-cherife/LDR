@@ -45,8 +45,8 @@ def run(tmp_path, source=APP):
                 "SELECT frame_id FROM stream_calls WHERE run_id = ? ORDER BY ordinal", (run_id,)
             )
         ]
-    report = json.loads((tmp_path / ".ldr" / "last.json").read_bytes())
-    return addresses, report, (tmp_path / ".ldr" / "last.txt").read_text(encoding="utf-8")
+    report = json.loads((tmp_path / ".ldr" / "latest/result.json").read_bytes())
+    return addresses, report, (tmp_path / ".ldr" / "latest/result.txt").read_text(encoding="utf-8")
 
 
 def test_generator_expressions_and_lambdas_are_calls_under_their_parent(tmp_path):

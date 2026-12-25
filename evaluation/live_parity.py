@@ -99,7 +99,6 @@ def main():
     if args.fixture=='attrs':
         test.write_text(source('first',pytest=True,library='attrs'))
         command=command[:4]+['tests/test_ldr_c3_records.py']+command[command.index('--'):]
-    marker=command.index('--');command=command[:marker]+['--timeout=0']+command[marker:]
     try:
         with tempfile.TemporaryDirectory(prefix='ldr-live-parity-') as tmp:
             hook=Path(tmp)

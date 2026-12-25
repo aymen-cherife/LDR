@@ -1,4 +1,4 @@
-﻿"""`python -m ldr` works."""
+"""`python -m ldr` works."""
 
 import os
 import subprocess

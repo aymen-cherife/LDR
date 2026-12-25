@@ -202,6 +202,6 @@ def test_nothing_secret_reaches_the_output_files(tmp_path):
     for secret in [*SECRET_PARTS.values(), secret_env, "plain-value-1234"]:
         assert secret not in everything, secret
 
-    payload = json.loads((tmp_path / ".ldr" / "last.json").read_text())
+    payload = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())
     assert payload["status"]["redacted_values"] >= 3
-    assert "redacted, not compared" in (tmp_path / ".ldr" / "last.txt").read_text()
+    assert "redacted, not compared" in (tmp_path / ".ldr" / "latest/result.txt").read_text()

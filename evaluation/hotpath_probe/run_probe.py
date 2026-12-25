@@ -29,7 +29,6 @@ failures = ['tests/test_card.py::test_card_render', 'tests/test_markdown.py::tes
  'tests/test_syntax.py::test_syntax_highlight_ranges']
 if FIXTURE == 'F':
     traced = traced[:4] + failures + traced[traced.index('--'):]
-i = traced.index('--'); traced = traced[:i] + ['--timeout=0'] + traced[i:]
 env = overhead.environment(REPO, root); env['PYTHONHASHSEED'] = '0'
 if os.environ.get('LDR_HOTPATH_OUT'): env['LDR_HOTPATH_OUT'] = str(out)
 else: env.pop('LDR_HOTPATH_OUT', None)
@@ -46,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix='ldr-hotpath-hook-') as tmp:
     with (out / 'run.log').open('w') as log:
         start = time.perf_counter(); result = processes.run(traced, cwd=root, env=env, stdout=log, stderr=log)
         wall = time.perf_counter() - start
-status = read_result(root / '.ldr' / 'last.json')
+status = read_result(root / '.ldr' / 'latest/result.json')
 program_wall = status['status']['timing']['execution_seconds']
 rows = []
 for path in sorted(out.glob('*.json')):

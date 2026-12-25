@@ -378,11 +378,11 @@ def _previous_run_note(reference: dict) -> str:
             names = tests[key]
             if names:
                 shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
-                text += f"NOT COMPARED: {len(names)} test(s) {label}: {shown}.\n"
+                text += f"NOT COMPARED: {len(names)} test(s) {label}: {shown}. Full list: .ldr/latest/result.json status.reference.tests.\n"
     changed = reference["changed"]
     if changed:
         more = (
-            f"; and {len(changed) - 10} more (all of them: status.reference.changed in .ldr/last.json)"
+            f"; and {len(changed) - 10} more (all of them: status.reference.changed in .ldr/latest/result.json)"
             if len(changed) > 10 else ""
         )
         text += "CHANGED: " + _describe_changed(changed[:10], reference["changed_detail"]) + more + ".\n"
@@ -404,7 +404,6 @@ def _too_large(store, summaries: list[dict]) -> dict[str, Any] | None:
             key = sqlreport.identity(function)
             functions[key] = functions.get(key, 0) + count
         examples.extend(sketched.get("examples", []))
-    examples = examples[:10]
     state = {}
     reference = getattr(store, "reference_run", None)
     if reference:
@@ -430,7 +429,7 @@ def _too_large(store, summaries: list[dict]) -> dict[str, Any] | None:
     return {
         "values": total,
         "ceiling": store.walk_ceiling,
-        "functions": dict(sorted(functions.items(), key=lambda item: (-item[1], item[0]))[:10]),
+        "functions": dict(sorted(functions.items(), key=lambda item: (-item[1], item[0]))),
         "examples": [
             {"address": address, "argument": name, "type": kind,
              "sketch": state.get((address, name), "no reference run")}
@@ -450,10 +449,12 @@ def _render_too_large(info: dict[str, Any], args) -> str:
             f"  too large: {example['type']} at {example['address']} ({example['argument']}), "
             f"{example['sketch']}\n"
         )
+    if len(info["examples"]) > 5:
+        lines.append(f"  {len(info['examples'])-5} collected example(s) omitted; full collected examples: .ldr/latest/result.json status.too_large. Recorded values: .ldr/traces.sqlite3.\n")
     if info["functions"]:
         command = shlex.join(
-            ["ldr", args.mode, args.target, *redact_argv(list(args.rest)),
-             *[f"--uncap={function}" for function in list(info["functions"])[:3]]]
+            ["ldr", "run", args.target, *redact_argv(list(args.rest)),
+             *[f"--uncap={function}" for function in info["functions"]]]
         )
         lines.append(f"  To walk those values in full, run again in normal mode with: {command}\n")
     return "".join(lines)
@@ -558,7 +559,7 @@ def _record_untraced_time(args, ldr_dir: str, key: str) -> int:
     files: dict[str, str] = {}
     try:
         from .store import read_result
-        previous = read_result(os.path.join(ldr_dir, "last.json")).get("status", {})
+        previous = read_result(os.path.join(ldr_dir, "latest", "result.json")).get("status", {})
         if previous.get("invocation_key") == key:
             files = previous.get("files", {})
     except (OSError, ValueError) as error:
@@ -694,6 +695,8 @@ def _failure_payload(roots: list[Node]) -> list[dict[str, Any]]:
                     "error": node.error,
                     "inputs": node.in_,
                     "recent_calls": _recent_context(node),
+                    **({"recent_calls_omitted": len(node.children)-8,
+                        "all_calls_in": ".ldr/traces.sqlite3"} if len(node.children)>8 else {}),
                 }
             )
         for child in node.children:
@@ -704,7 +707,7 @@ def _failure_payload(roots: list[Node]) -> list[dict[str, Any]]:
     return failures
 
 
-def _frame_index(roots: list[Node], limit: int = 5000) -> dict[str, Any]:
+def _failure_index(roots: list[Node]) -> dict[str, Any]:
     frames: list[dict[str, Any]] = []
     functions: dict[tuple[str, str], dict[str, Any]] = {}
     next_id = 0
@@ -712,19 +715,18 @@ def _frame_index(roots: list[Node], limit: int = 5000) -> dict[str, Any]:
     def visit(node: Node, parent_id: str | None) -> None:
         nonlocal next_id
         next_id += 1
-        if len(frames) < limit:
-            frames.append(
-                {
-                    "id": next_id,
-                    "frame_id": node.frame_id,
-                    "parent_id": parent_id,
-                    "function": node.name,
-                    "location": node.location,
-                    "error": node.error,
-                    "handled": node.handled,
-                    **({"timing": node.timing} if node.timing is not None else {}),
-                }
-            )
+        frames.append(
+            {
+                "id": next_id,
+                "frame_id": node.frame_id,
+                "parent_id": parent_id,
+                "function": node.name,
+                "location": node.location,
+                "error": node.error,
+                "handled": node.handled,
+                **({"timing": node.timing} if node.timing is not None else {}),
+            }
+        )
         key = (node.source_id, node.name)
         summary = functions.setdefault(
             key,
@@ -734,7 +736,6 @@ def _frame_index(roots: list[Node], limit: int = 5000) -> dict[str, Any]:
                 "location": node.location,
                 "recorded_calls": 0,
                 "sample_frame_ids": [],
-                "inspect_selector": f"{node.code_id}#*",
                 "error_count": 0,
             },
         )
@@ -771,12 +772,12 @@ def _limit_text(text: str, max_lines: int, max_chars: int = 30_000) -> str:
         head = max(5, (max_lines * 2) // 3)
         tail = max_lines - head - 1
         omitted = len(lines) - head - tail
-        lines = lines[:head] + [f"[... {omitted} lines omitted ...]"] + lines[-tail:]
+        lines = lines[:head] + [f"[... {omitted} lines omitted; recorded evidence: .ldr/traces.sqlite3 ...]"] + lines[-tail:]
     text = "\n".join(lines)
     if len(text) > max_chars:
         head = (max_chars * 2) // 3
         tail = max_chars - head - 80
-        text = text[:head] + f"\n[... {len(text) - head - tail} characters omitted ...]\n" + text[-tail:]
+        text = text[:head] + f"\n[... {len(text) - head - tail} characters omitted; recorded evidence: .ldr/traces.sqlite3 ...]\n" + text[-tail:]
     return text
 
 
@@ -787,12 +788,12 @@ def _redaction_note(count: int) -> str:
 
 
 def _write_result(
-    text: str, payload: dict[str, Any], ldr_dir: str = LDR_DIR, store: Any = None, name: str = "last"
+    text: str, payload: dict[str, Any], ldr_dir: str = LDR_DIR, store: Any = None, name: str = "result"
 ) -> tuple[str, str]:
-    """Write last.txt and the short last.json; what does not fit goes whole to SQLite."""
+    """Write result.txt and the short result.json; what does not fit goes whole to SQLite."""
     os.makedirs(ldr_dir, exist_ok=True)
-    text_path = os.path.join(ldr_dir, f"{name}.txt")
-    json_path = os.path.join(ldr_dir, f"{name}.json")
+    text_path = os.path.join(ldr_dir, "latest", f"{name}.txt")
+    json_path = os.path.join(ldr_dir, "latest", f"{name}.json")
     from .native_bridge import reader_metadata
     from .call_capture import capture_metadata
     payload = {**payload, **reader_metadata(), **capture_metadata()}
@@ -934,9 +935,9 @@ def main(argv=None) -> int:
         parser.error("target is required")
     from .project import detect_runner
     try:
-        args.mode = detect_runner(args.target, args.rest)
+        args.mode = detect_runner(args.target, unknown)
     except ValueError as exc:
-        parser.error(str(exc))
+        parser.error(redact(str(exc))[0])
     project_root = _infer_project_root(args.mode, args.target, args.rest, initial_cwd)
     args.color = False
     args.no_prune = False
@@ -1028,7 +1029,6 @@ def main(argv=None) -> int:
         "scope": [] if startup_failure else scope,
         "project_root": project_root,
         "display_root": initial_cwd,
-        "focus_frame": None,
         "deep_functions": None if startup_failure else args.deep,
         "boundary_modules": None if startup_failure else args.boundary,
         "uncapped": args.uncap,
@@ -1039,7 +1039,6 @@ def main(argv=None) -> int:
         store is not None
         and requested_mode in {"run", "pytest", "module"}
     )
-    recorder_options["build_tree"] = not report_from_sql
     pytest_capture = None
     # Read before the target runs, so the record is the environment it started in.
     environment = None
@@ -1053,7 +1052,8 @@ def main(argv=None) -> int:
         if differences:
             print(
                 f"could not reproduce: the environment differs from run {rerun_plan['source_run']}: "
-                + "; ".join(differences[:5]),
+                + "; ".join(differences[:5])
+                + (f"; {len(differences)-5} more environment differences; full records: .ldr/traces.sqlite3 run_environment" if len(differences)>5 else ""),
                 file=sys.stderr,
             )
             return 4  # rerun.ENVIRONMENT_DIFFERS
@@ -1319,8 +1319,8 @@ def main(argv=None) -> int:
     if project_calls == 0:
         scope_warnings.append(
             "No calls from project code were recorded. If the code you expected lives "
-            "elsewhere, rerun with --only <dir> to name it, or --project-root <dir> to "
-            f"set the project root. Recorded scope: {', '.join(recorded_scope) or '(none)'}."
+            "elsewhere, rerun with --only <dir> to name it. "
+            f"Recorded scope: {', '.join(recorded_scope) or '(none)'}."
         )
     redaction_note = (
         f"COMMIT: {describe_commit(status['commit'])}\n"
@@ -1359,13 +1359,13 @@ def main(argv=None) -> int:
         if status.get("callback_failures", {}).get("total", 0):
             redaction_note += (f"CALLBACK CAPTURE: {status['callback_failures']['total']} failure(s); "
                                "remaining capture for affected calls was lost. "
-                               "Full list: .ldr/last.json status.callback_failures.\n")
+                               "Full list: .ldr/latest/result.json status.callback_failures.\n")
         if status.get("native_capture_failures", {}).get("total", 0):
             redaction_note += (f"NATIVE CAPTURE: {status['native_capture_failures']['total']} call(s) failed; "
-                               "Python capture was used. Full list: .ldr/last.json status.native_capture_failures.\n")
+                               "Python capture was used. Full list: .ldr/latest/result.json status.native_capture_failures.\n")
         if status.get("native_failures", {}).get("total", 0):
             redaction_note += (f"NATIVE READER: {status['native_failures']['total']} value(s) failed; "
-                               "Python was used. Full list: .ldr/last.json status.native_failures.\n")
+                               "Python was used. Full list: .ldr/latest/result.json status.native_failures.\n")
         if fingerprint_status := status.get("fingerprint"):
             if fingerprint_status["receivers_shared"]:
                 redaction_note += (
@@ -1386,13 +1386,13 @@ def main(argv=None) -> int:
             f"DEEP CAPTURE: {deep_status['retained']}/{deep_status['observed']} snapshots "
             f"saved from {deep_status['frames']}/{deep_status['matched']} matched calls "
             f"({deep_status['unfinished']} unfinished). "
-            f"Read with ldr show --run-id {store.run_id}\n"
+            f"Stored in .ldr/traces.sqlite3 for run {store.run_id} (TraceStore.read_deep).\n"
         )
     if boundary_status := status.get("boundary_capture"):
         redaction_note += (
             f"LIBRARY CALLS: {boundary_status['stored']}/{boundary_status['started']} saved "
             f"({boundary_status['unfinished']} unfinished). "
-            f"Read with ldr show --boundaries --run-id {store.run_id}\n"
+            f"Stored in .ldr/traces.sqlite3 for run {store.run_id} (TraceStore.read_boundaries).\n"
         )
         if boundary_status["write_failed"]:
             scope_warnings.append("Some library call records could not be written.")
@@ -1412,7 +1412,7 @@ def main(argv=None) -> int:
             initial_cwd,
         )
         command = shlex.join(
-            ["ldr", args.mode, args.target, "--only", *dict.fromkeys(suggested_scope)]
+            ["ldr", "run", args.target, "--only", *dict.fromkeys(suggested_scope)]
         )
         scope_warnings.append(
             "The trace captured no frames from a detected production package. "
@@ -1440,7 +1440,7 @@ def main(argv=None) -> int:
         trace_roots = recorder.roots or sqlreport.trace_nodes(store, sql_report["locations"])
         total_calls = status["recorded_nodes"]
     else:
-        frame_index_payload = _frame_index(recorder.roots)
+        frame_index_payload = _failure_index(recorder.roots)
         suggestions = rank_inspections(recorder.roots, frame_index_payload)
         trace_roots = recorder.roots
         total_calls = None
@@ -1541,7 +1541,7 @@ def main(argv=None) -> int:
     }
     # A rerun for detail must not replace the result of the run it repeats.
     text_path, json_path = _write_result(
-        text, payload, ldr_dir, store, "last" if rerun_plan is None else "rerun"
+        text, payload, ldr_dir, store, "result" if rerun_plan is None else "rerun"
     )
     if rerun_plan is None:  # a rerun reports through its own summary
         _print_result(text)

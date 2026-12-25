@@ -1,8 +1,4 @@
-"""``ldr status [RUN_ID]``: where a run is, or how it ended.
-
-Reads the run's directory (``.ldr/runs/<run id>/``); it never runs anything. While the run
-is going it shows the progress line; once it ended, the exit code and the end of its output.
-"""
+"""Show runs in progress, followed by the latest saved result; never execute a target."""
 
 from __future__ import annotations
 
@@ -15,21 +11,6 @@ from .supervisor import RUNS, read_state
 
 
 
-def _find(ldr_dir: str, wanted: str | None) -> str | None:
-    directory = os.path.join(ldr_dir, RUNS)
-    try:
-        names = [name for name in os.listdir(directory)
-                 if os.path.isfile(os.path.join(directory, name, "state.json"))]
-    except OSError:
-        return None
-    ordered = sorted(names, key=lambda name: os.path.getmtime(os.path.join(directory, name)), reverse=True)
-    if wanted is None:
-        return os.path.join(directory, ordered[0]) if ordered else None
-    for name in ordered:
-        state = read_state(os.path.join(directory, name)) or {}
-        if name.startswith(wanted) or (state.get("store_run_id") or "").startswith(wanted):
-            return os.path.join(directory, name)
-    return None
 
 
 def _output(path: str) -> list[str]:
@@ -57,10 +38,10 @@ def render(directory: str) -> str:
         spent = (state.get("ended_at") or 0) - (state.get("started_at") or 0)
         lines.append(f"RUN {run}: finished in {spent:.1f}s, exit code {state.get('exit_code')}")
         if state.get("store_run_id"):
-            lines.append(f"stored run: {state['store_run_id']}  (ldr show --run-id {state['store_run_id']})")
+            lines.append(f"stored run: {state['store_run_id']}  ")
         if state.get("message"):
             lines.append(state["message"])
-        lines.append("result: .ldr/last.txt and .ldr/last.json")
+        lines.append("result: .ldr/latest/result.txt and .ldr/latest/result.json")
     for name, label in (("stdout.log", "output"), ("stderr.log", "errors")):
         tail = _output(os.path.join(directory, name))
         if tail:
@@ -71,12 +52,25 @@ def render(directory: str) -> str:
 
 def main(argv, ldr_dir: str | None = None) -> int:
     ldr_dir = ldr_dir or os.path.join(os.getcwd(), ".ldr")
-    if len(argv) > 1 or (argv and argv[0].startswith("-")):
-        print("usage: ldr status [RUN_ID]", file=sys.stderr)
+    if argv:
+        print("usage: ldr status", file=sys.stderr)
         return 2
-    directory = _find(ldr_dir, argv[0] if argv else None)
-    if directory is None:
-        print("No such run." if argv else "No runs recorded here.", file=sys.stderr)
-        return 2
-    print(render(directory))
+    directory = os.path.join(ldr_dir, RUNS)
+    running = []
+    if os.path.isdir(directory):
+        for name in sorted(os.listdir(directory)):
+            path = os.path.join(directory, name)
+            state = read_state(path)
+            if (state and state.get("state") != "finished") or (state is None and os.path.isdir(path) and not os.path.isfile(os.path.join(path, "result.json"))):
+                running.append(path)
+    for path in running:
+        print(render(path))
+    latest = os.path.join(ldr_dir, "latest", "result.txt")
+    try:
+        with open(latest, encoding="utf-8") as handle:
+            print(handle.read(), end="")
+    except FileNotFoundError:
+        if not running:
+            print("No runs recorded here.", file=sys.stderr)
+            return 2
     return 0

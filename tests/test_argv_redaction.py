@@ -72,7 +72,7 @@ def test_credentials_after_dashdash_are_hidden_but_the_program_still_gets_them(t
     assert (tmp_path / "seen.txt").read_text() == "--password=hunter22pass --token abc123def456 keep-me"
     everything = stored_text(tmp_path, result)
     assert "hunter22pass" not in everything and "abc123def456" not in everything
-    payload = json.loads((tmp_path / ".ldr" / "last.json").read_text())
+    payload = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())
     assert payload["rerun"]["arguments"] == [
         "--password=<secret: by name, 12 chars>", "--token", "<secret: by name, 12 chars>", "keep-me",
     ]
@@ -95,18 +95,15 @@ def test_credentials_are_hidden_even_when_argparse_separates_a_flag_from_its_val
     assert "keep-me" in everything
 
 
-def test_inspect_refuses_to_rerun_with_redacted_arguments(tmp_path):
-    (tmp_path / ".ldr").mkdir()
-    (tmp_path / ".ldr" / "last.json").write_text(json.dumps({
-        "frame_index": {"frames": [{"id": 1, "frame_id": "app.py:1:f#1"}]},
-        "rerun": {"runner": "run", "target": "app.py", "scope": [], "project_root": ".",
-                  "arguments": ["--token", "<secret: by name, 12 chars>"]},
-    }))
-
-    result = processes.run(
-        [sys.executable, "-m", "ldr.cli", "inspect", "--frame-id", "1"],
-        cwd=tmp_path, env=ENV, capture_output=True, text=True,
-    )
-
-    assert result.returncode == 2
-    assert "redacted" in result.stderr and "inspect" in result.stderr
+def test_redacted_arguments_are_refused_by_the_rerun_guard(tmp_path, monkeypatch, capsys):
+    from ldr import rerun
+    directory = tmp_path/'.ldr'
+    directory.mkdir()
+    (directory/'traces.sqlite3').touch()
+    source = {'address_known':True, 'detail_kept':False, 'run_id':'saved',
+              'invocation':{'runner':'run', 'arguments':['--token','<secret: by name, 12 chars>']}}
+    monkeypatch.setattr(rerun, 'load_source', lambda *args: source)
+    def forbidden(*args):
+        raise AssertionError('redacted invocation was launched')
+    assert rerun.run_detail('app.py:f#1', str(directory), forbidden) == 2
+    assert 'redacted' in capsys.readouterr().out

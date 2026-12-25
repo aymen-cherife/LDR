@@ -6,6 +6,7 @@ import sys
 import pytest
 
 from ldr import tracer
+from recorded_calls import Recorder
 
 EVENTS = ("_on_start", "_on_return", "_on_yield", "_on_resume")
 
@@ -36,12 +37,16 @@ def counted(monkeypatch):
     def wrap(name):
         original = getattr(tracer.Recorder, name)
 
-        def counting(self, code, *rest):
-            where = "project" if self._in_scope(code.co_filename) else "foreign"
-            counts[name, where, code.co_name] += 1
-            return original(self, code, *rest)
-
-        monkeypatch.setattr(tracer.Recorder, name, counting)
+        import ast, inspect, textwrap
+        namespace = original.__globals__
+        monkeypatch.setitem(namespace, '__test_callback_counts', counts)
+        source = ast.parse(textwrap.dedent(inspect.getsource(original)))
+        statement = ast.parse(f"__test_callback_counts[({name!r}, 'project' if self._in_scope(code.co_filename) else 'foreign', code.co_name)] += 1").body[0]
+        source.body[0].body.insert(0, statement)
+        ast.fix_missing_locations(source)
+        exec(compile(source, original.__code__.co_filename, 'exec'), namespace)
+        instrumented = namespace.pop(original.__name__)
+        monkeypatch.setattr(tracer.Recorder, name, instrumented)
 
     for name in EVENTS:
         wrap(name)
@@ -60,7 +65,7 @@ def test_foreign_code_is_called_back_once_per_event_and_the_project_is_still_rec
     monkeypatch.setattr(
         sys.monitoring, "restart_events", lambda: pytest.fail("restart_events was called")
     )
-    recorder = tracer.Recorder([str(project)])
+    recorder = Recorder([str(project)])
     recorder.start()
     try:
         assert namespace["work"]() == 200 * (1 + 2 + 5)

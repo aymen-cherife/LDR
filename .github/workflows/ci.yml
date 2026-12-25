@@ -101,7 +101,7 @@ jobs:
             $case = Join-Path $output $fixture
             python evaluation/hotpath_probe/run_probe.py $fixture native $case | Tee-Object -FilePath "$output/$fixture-summary.log"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            python -c "import json,pathlib,shutil,sys,tempfile; p=pathlib.Path(tempfile.gettempdir())/'ldr-c2b/src/rich-15.0.0/.ldr/last.json'; d=json.loads(p.read_text()); shutil.copyfile(p,pathlib.Path(sys.argv[1])/'result.json'); print('signature_reader',d['signature_reader'],'capture_reader',d['capture_reader']); assert d['signature_reader']['name']=='native' and d['capture_reader']['name']=='native'; assert all(d['status'].get(k,{}).get('total',0)==0 for k in ('native_failures','native_capture_failures','callback_failures'))" $case
+            python -c "import json,pathlib,shutil,sys,tempfile; p=pathlib.Path(tempfile.gettempdir())/'ldr-c2b/src/rich-15.0.0/.ldr/latest/result.json'; d=json.loads(p.read_text()); shutil.copyfile(p,pathlib.Path(sys.argv[1])/'result.json'); print('signature_reader',d['signature_reader'],'capture_reader',d['capture_reader']); assert d['signature_reader']['name']=='native' and d['capture_reader']['name']=='native'; assert all(d['status'].get(k,{}).get('total',0)==0 for k in ('native_failures','native_capture_failures','callback_failures'))" $case
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Save Windows directional Rich results

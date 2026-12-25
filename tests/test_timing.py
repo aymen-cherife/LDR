@@ -3,9 +3,7 @@
 import pytest
 
 from ldr import tracer
-from ldr.diff import node_hash
 from ldr.node import Node
-from ldr.render import render_inspection
 
 
 @pytest.mark.parametrize('shadow', [False, True])
@@ -75,7 +73,8 @@ async def coroutine(pause):
     advance(5)
 """
     exec(compile(source, str(tmp_path / "program.py"), "exec"), functions)  # noqa: S102
-    recorder = tracer.Recorder([str(tmp_path)])
+    from recorded_calls import Recorder
+    recorder = Recorder([str(tmp_path)])
     recorder.start()
     try:
         yield recorder, functions, advance
@@ -102,9 +101,9 @@ def test_own_time_excludes_traced_child_and_round_trips(timed_program):
     restored = Node.from_dict(parent.to_dict())
     assert restored.ms == 10
     assert restored.timing == parent.timing
-    assert "children 3.00" in render_inspection([restored], restored.frame_id)
+    assert restored.to_dict()["timing"]["children_ms"] == 3
     restored.timing = timing(20, 20)
-    assert node_hash(restored) == node_hash(parent)
+    assert restored.in_fp == parent.in_fp and restored.out_fp == parent.out_fp
 
 
 def test_generator_throw_resumes_timing(timed_program):
@@ -149,6 +148,9 @@ def test_stopped_generator_timing_is_incomplete(timed_program):
     call = functions["generator"]()
     next(call)
     advance(20)
+    state = next(iter(recorder._recorder._invocations.values()))
+    assert state.timing.snapshot(tracer.perf_counter_ns(), complete=False) == timing(22, 2, suspended=20, complete=False)
     recorder.stop()
     call.close()
-    assert recorder.roots[0].timing == timing(22, 2, suspended=20, complete=False)
+    assert recorder._recorder._invocations == {}
+    assert recorder._stream.finish()['unfinished'] == 1

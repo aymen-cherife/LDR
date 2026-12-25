@@ -77,11 +77,11 @@ def test_recorded_program_cpu_reaches_the_run_fact(tmp_path):
     repo = Path(__file__).resolve().parents[1]
     (tmp_path / "app.py").write_text("total=0\nfor n in range(500000): total += n*n\n")
     run = processes.run(
-        [sys.executable, "-m", "ldr", "run", "app.py", "--timeout=0"],
+        [sys.executable, "-m", "ldr", "run", "app.py"],
         cwd=tmp_path, env=dict(os.environ, PYTHONPATH=str(repo)),
         capture_output=True, text=True)
     assert run.returncode == 0, run.stdout + run.stderr
-    result = json.loads((tmp_path / ".ldr/last.json").read_text())
+    result = json.loads((tmp_path / ".ldr/latest/result.json").read_text())
     program = result["status"]["machine"]["facts"]["cpu_window"]["program"]
     assert program["cpu_seconds"] > 0
     assert program["reason"] is None

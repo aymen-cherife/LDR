@@ -1,4 +1,4 @@
-﻿"""README claims must hold on the platform they are made for."""
+"""README claims must hold on the platform they are made for."""
 
 import os
 

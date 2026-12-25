@@ -251,5 +251,5 @@ def render_comparison(result: dict, current: dict, *, max_lines: int = 12) -> st
         return f"{head}; {result['reason']}.\n"
     lines = [f"  {describe_change(change)}" for change in changes[:max_lines]]
     if total > len(lines):
-        lines.append(f"  (+{total - len(lines)} more; ldr show --environment lists each run's record)")
+        lines.append(f"  (+{total - len(lines)} more; all records: .ldr/traces.sqlite3 (TraceStore.read_environment))")
     return head + ":\n" + "\n".join(lines) + "\n"

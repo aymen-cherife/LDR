@@ -44,7 +44,7 @@ def write(project, *, delta=0, count=30, padding=""):
 
 
 def report(project):
-    return json.loads((project / ".ldr" / "last.json").read_bytes())
+    return json.loads((project / ".ldr" / "latest/result.json").read_bytes())
 
 
 def database(project):

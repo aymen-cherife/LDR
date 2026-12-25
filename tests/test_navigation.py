@@ -24,8 +24,8 @@ def invoke(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def load_result(cwd: Path) -> tuple[str, dict]:
     result_dir = cwd / ".ldr"
     return (
-        (result_dir / "last.txt").read_text(),
-        json.loads((result_dir / "last.json").read_text()),
+        (result_dir / "latest/result.txt").read_text(),
+        json.loads((result_dir / "latest/result.json").read_text()),
     )
 
 
@@ -39,29 +39,19 @@ def test_copyable_command_handles_spaces_and_resolves_from_original_cwd(tmp_path
 
     broad = invoke(
         tmp_path,
-        "pytest",
+        "run",
         "space project/test_calc.py",
         "--only",
         str(project),
     )
     assert broad.returncode == 1
     text, payload = load_result(tmp_path)
-    command_line = next(
-        line.strip()
-        for line in text.splitlines()
-        if line.strip().startswith("Run: ldr inspect ")
-    )
-    argv = command_line.removeprefix("Run: ").split()
-
-    assert argv[:3] == ["ldr", "inspect", "--frame-id"]
-    assert int(argv[3]) in {item["id"] for item in payload["suggestions"]}
-    assert payload["rerun"]["target"] == "space project/test_calc.py"
-    assert payload["rerun"]["scope"] == ["space project"]
-
-    focused = invoke(tmp_path, *argv[1:])
-    assert focused.returncode == 1
-    _, focused_payload = load_result(tmp_path)
-    assert focused_payload["inspection"]["matched"] is True
+    assert 'Run: ldr' not in text
+    assert payload['rerun']['target'] == 'space project/test_calc.py'
+    assert payload['rerun']['scope'] == ['space project']
+    for suggestion in payload['suggestions']:
+        assert suggestion['frame_id'] in text
+        assert any(frame['frame_id'] == suggestion['frame_id'] for frame in payload['frame_index']['frames'])
 
 
 def test_late_distinct_inputs_are_all_recorded_not_sampled(tmp_path):
@@ -73,7 +63,7 @@ def test_late_distinct_inputs_are_all_recorded_not_sampled(tmp_path):
     )
     result = invoke(
         tmp_path,
-        "pytest",
+        "run",
         "many.py::test_many",
         "--only",
         str(tmp_path),
@@ -86,7 +76,7 @@ def test_late_distinct_inputs_are_all_recorded_not_sampled(tmp_path):
         if frame["function"] == "convert"
     ]
     convert = next(f for f in payload["frame_index"]["functions"] if f["function"] == "convert")
-    assert convert["recorded_calls"] == 128  # last.json lists only some frames; the totals are exact
+    assert convert["recorded_calls"] == 128  # result.json lists only some frames; the totals are exact
     assert payload["status"]["sampled_repetitions"] == 0
 
 
@@ -95,11 +85,11 @@ def test_broad_output_is_compact_and_does_not_claim_uncaptured_semantics(tmp_pat
         "def inc(x):\n    return x + 1\n"
         "def test_fail():\n    assert inc(1) == 999\n"
     )
-    result = invoke(tmp_path, "pytest", "fail.py::test_fail", "--only", str(tmp_path))
+    result = invoke(tmp_path, "run", "fail.py::test_fail", "--only", str(tmp_path))
     assert result.returncode == 1
     text, _ = load_result(tmp_path)
 
-    assert "SUGGESTED INSPECTIONS" in text
+    assert "SUGGESTED PLACES TO LOOK" in text
     assert "not claimed bug locations" in text
     assert "EVENT SEQUENCE" not in text
     assert "VALUE TRANSITIONS" not in text
@@ -129,7 +119,7 @@ def test_exact_decimal_is_preserved_in_text_and_json(tmp_path):
         "def calc(x):\n    return x * 2\n"
         f"def test_dec():\n    assert calc(Decimal('{exact}')) == Decimal('0.2')\n"
     )
-    result = invoke(tmp_path, "pytest", "dec.py::test_dec", "--only", str(tmp_path))
+    result = invoke(tmp_path, "run", "dec.py::test_dec", "--only", str(tmp_path))
     assert result.returncode == 1
     text, payload = load_result(tmp_path)
     assert exact in text
@@ -143,31 +133,15 @@ def test_wildcard_inspection_returns_each_recorded_invocation(tmp_path):
         "    assert convert(1) == 2\n"
         "    assert convert(2) == 999\n"
     )
-    broad = invoke(tmp_path, "pytest", "calls.py::test_calls", "--only", str(tmp_path))
+    broad = invoke(tmp_path, "run", "calls.py::test_calls", "--only", str(tmp_path))
     assert broad.returncode == 1
     _, payload = load_result(tmp_path)
-    selector = next(
-        function["inspect_selector"]
-        for function in payload["frame_index"]["functions"]
-        if function["function"] == "convert"
-    )
-
-    focused = invoke(
-        tmp_path,
-        "inspect",
-        "calls.py::test_calls",
-        "--frame",
-        selector,
-        "--only",
-        str(tmp_path),
-    )
-    assert focused.returncode == 1
-    text, focused_payload = load_result(tmp_path)
-    frames = focused_payload["inspection"]["frames"]
-    assert focused_payload["inspection"]["match_count"] == 2
-    assert [frame["in"]["x"] for frame in frames] == ["1", "2"]
-    assert "convert(x=1) -> 2" in text
-    assert "convert(x=2) -> 4" in text
+    from evidence_readers import read_saved
+    addresses = [frame['frame_id'] for frame in payload['frame_index']['frames'] if frame['function']=='convert']
+    assert len(addresses) == 2
+    calls = [json.loads(read_saved(tmp_path, address).stdout)['call'] for address in addresses]
+    assert [call['input_preview']['x'] for call in calls] == ['1','2']
+    assert [call['output_preview'] for call in calls] == ['2','4']
 
 
 def test_focused_text_exposes_exact_parent_and_child_frame_ids(tmp_path):
@@ -176,23 +150,14 @@ def test_focused_text_exposes_exact_parent_and_child_frame_ids(tmp_path):
         "def middle(x):\n    return leaf(x) * 2\n"
         "def test_nested():\n    assert middle(3) == 999\n"
     )
-    broad = invoke(tmp_path, "pytest", "nested.py::test_nested", "--only", str(tmp_path))
+    broad = invoke(tmp_path, "run", "nested.py::test_nested", "--only", str(tmp_path))
     assert broad.returncode == 1
     _, payload = load_result(tmp_path)
     frames = payload["frame_index"]["frames"]
     middle = next(frame for frame in frames if frame["function"] == "middle")
     leaf = next(frame for frame in frames if frame["function"] == "leaf")
 
-    focused = invoke(
-        tmp_path,
-        "inspect",
-        "nested.py::test_nested",
-        "--frame",
-        middle["frame_id"],
-        "--only",
-        str(tmp_path),
-    )
-    assert focused.returncode == 1
-    text, _ = load_result(tmp_path)
-    assert f"parent: {middle['parent_id']}" in text
-    assert f"[{leaf['frame_id']}]" in text
+    assert leaf['parent_id'] == middle['frame_id']
+    from evidence_readers import read_saved
+    detail = json.loads(read_saved(tmp_path, leaf['frame_id']).stdout)['call']
+    assert detail['input_preview']['x'] == '3' and detail['output_preview'] == '4'

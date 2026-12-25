@@ -25,7 +25,7 @@ store=TraceStore.start(root/'.ldr',{'runner':'run','target':'app.py'},1,1)
 stream=CallStream(store,'main')
 space={}
 exec(compile('def work(x): return x+1\\n',str(root/'app.py'),'exec'),space)
-recorder=Recorder([str(root)],build_tree=False)
+recorder=Recorder([str(root)])
 recorder.call_stream=stream
 recorder.start()
 space['work'](1)

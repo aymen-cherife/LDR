@@ -112,8 +112,8 @@ def run_script(tmp_path, source):
         timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    report = json.loads((tmp_path / ".ldr" / "last.json").read_bytes())
-    return report, (tmp_path / ".ldr" / "last.txt").read_text(encoding="utf-8")
+    report = json.loads((tmp_path / ".ldr" / "latest/result.json").read_bytes())
+    return report, (tmp_path / ".ldr" / "latest/result.txt").read_text(encoding="utf-8")
 
 
 def test_a_run_reports_fingerprint_cost_per_function_and_normalized_paths(tmp_path):

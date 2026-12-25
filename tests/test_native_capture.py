@@ -112,10 +112,10 @@ if os.environ.get('LDR_RUN_CHILD') == '1':
     (tmp_path / 'app.py').write_text('def target(inject_me):\n return inject_me + 1\nassert target(40) == 41\n')
     root = Path(__file__).resolve().parents[1]
     env = dict(os.environ, PYTHONPATH=os.pathsep.join((str(hook), str(root))), PYTHONHASHSEED='0')
-    result = processes.run([sys.executable, '-m', 'ldr', 'run', 'app.py', '--timeout=0'],
+    result = processes.run([sys.executable, '-m', 'ldr', 'run', 'app.py'],
                            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
-    observed = json.loads((tmp_path / '.ldr' / 'last.json').read_text())
+    observed = json.loads((tmp_path / '.ldr' / 'latest/result.json').read_text())
     assert observed['capture_reader']['name'] == 'native'
     assert observed['capture_versions']['native']
     failures = observed['status']['native_capture_failures']

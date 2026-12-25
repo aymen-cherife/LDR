@@ -76,7 +76,7 @@ def test_result_and_machine_disclose_same_three_fields(tmp_path):
     from ldr import cli,machine
     expected=bridge.reader_metadata()
     cli._write_result('',{'status':{}},str(tmp_path))
-    result=json.loads((tmp_path/'last.json').read_text())
+    result=json.loads((tmp_path/'latest/result.json').read_text())
     assert {key:result[key] for key in expected}==expected
     report=machine.check(str(tmp_path),keep=2,sample=False,python_start=False,fix=False)
     assert {key:report.facts[key] for key in expected}==expected

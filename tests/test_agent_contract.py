@@ -5,7 +5,6 @@ import os
 import subprocess
 import sys
 
-from ldr.diff import diff_tree, mark_unstable
 from ldr.node import Node, capture, capture_state
 from ldr.tracer import Recorder
 from ldr import processes
@@ -31,9 +30,9 @@ def test_expected_exception_is_not_a_failed_path(tmp_path):
         "def reject():\n    raise ValueError('no')\n"
         "def test_reject():\n    with pytest.raises(ValueError):\n        reject()\n"
     )
-    result = invoke(tmp_path, "pytest", "test_expected.py")
+    result = invoke(tmp_path, "run", "test_expected.py")
     assert result.returncode == 0
-    output = (tmp_path / ".ldr" / "last.txt").read_text()
+    output = (tmp_path / ".ldr" / "latest/result.txt").read_text()
     assert "FAILED PATH" not in output
     assert "handled ValueError" in output
 
@@ -43,12 +42,12 @@ def test_failed_test_preserves_exit_and_writes_machine_result(tmp_path):
         "def calculate(x):\n    return x * 2\n"
         "def test_bad():\n    assert calculate(4) == 9\n"
     )
-    result = invoke(tmp_path, "pytest", "test_bad.py")
+    result = invoke(tmp_path, "run", "test_bad.py")
     assert result.returncode == 1
-    payload = json.loads((tmp_path / ".ldr" / "last.json").read_text())
+    payload = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())
     assert payload["status"]["exit_code"] == 1
     assert payload["failures"][0]["location"].startswith("test_bad.py:")
-    assert "calculate(x=4) -> 8" in (tmp_path / ".ldr" / "last.txt").read_text()
+    assert "calculate(x=4) -> 8" in (tmp_path / ".ldr" / "latest/result.txt").read_text()
 
 
 def test_late_exception_is_recorded(tmp_path):
@@ -61,7 +60,7 @@ def test_late_exception_is_recorded(tmp_path):
     )
     result = invoke(tmp_path, "run", "late.py")
     assert result.returncode == 1
-    output = (tmp_path / ".ldr" / "last.txt").read_text()
+    output = (tmp_path / ".ldr" / "latest/result.txt").read_text()
     assert "fail() ! RuntimeError: late" in output
     # Still compact. The bound grew from 30 when COMMIT and SCOPE header lines were added,
     # to 34 for the REPRODUCIBILITY and shared-receiver lines, and to 37 for SLOWDOWN
@@ -85,7 +84,7 @@ def test_caught_overflow_exception_does_not_outrank_later_failure(tmp_path):
     )
     result = invoke(tmp_path, "run", "mixed.py")
     assert result.returncode == 1
-    payload = json.loads((tmp_path / ".ldr" / "last.json").read_text())
+    payload = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())
     errors = [failure["error"] for failure in payload["failures"]]
     # The failure that ended the run comes first and is ranked first; the exception that was
     # caught earlier in the same function is still listed, after it.
@@ -101,34 +100,35 @@ def test_varargs_kwargs_locations_and_secret_redaction(tmp_path):
     )
     result = invoke(tmp_path, "run", "values.py")
     assert result.returncode == 0
-    output = (tmp_path / ".ldr" / "last.txt").read_text()
+    output = (tmp_path / ".ldr" / "latest/result.txt").read_text()
     assert "values=(1, 2)" in output
     assert "options={'api_key': '<secret: by name, 17 chars>', 'mode': 'strict'}" in output
     assert "very-secret-value" not in output
     assert "@ values.py:1" in output
 
 
-def test_volatile_parent_does_not_hide_child_regression():
-    baseline = Node("root", {}, out="nonce-a", children=[Node("compute", {}, out="10")])
-    probe = Node("root", {}, out="nonce-b", children=[Node("compute", {}, out="10")])
-    mark_unstable(baseline, probe)
-    changed = Node("root", {}, out="nonce-c", children=[Node("compute", {}, out="99")])
-    changes = diff_tree(baseline, changed)
-    assert baseline.volatile == ["out"]
-    # Nothing is left out: the child's change and the parent's (which carries the note).
-    assert [(change.kind, change.path) for change in changes] == [
-        ("origin", "root > compute"), ("downstream", "root"),
-    ] or {(change.kind, change.path) for change in changes} >= {("origin", "root > compute")}
-    by_path = {change.path: change for change in changes}
-    assert by_path["root > compute"].varied == []
-    assert by_path["root"].varied == ["out"]
+def test_volatile_parent_does_not_hide_child_regression(tmp_path):
+    script = tmp_path/'app.py'
+    text = 'import random\ndef child(): return VALUE\ndef parent(): return random.random(),child()\nparent()\n'
+    script.write_text(text.replace('VALUE', '10'))
+    assert invoke(tmp_path, 'run', 'app.py').returncode == 0
+    repeated = invoke(tmp_path, 'run', 'app.py')
+    assert repeated.returncode == 0
+    from ldr.previous import VARIED_NOTE
+    assert VARIED_NOTE.format(runs=2) in repeated.stdout
+    script.write_text(text.replace('VALUE', '99'))
+    result = invoke(tmp_path, 'run', 'app.py')
+    assert result.returncode == 0
+    payload = json.loads((tmp_path/'.ldr/latest/result.json').read_text())
+    changed = payload['status']['reference']['changed']
+    assert any('child' in name for name in changed)
+    assert any('parent' in name for name in changed)
 
 
-def test_source_identity_ignores_checkout_display_path():
-    old = Node("calculate", {"x": "4"}, out="8", file="/tmp/a/src/calc.py", source_id="src/calc.py")
-    new = Node("calculate", {"x": "4"}, out="9", file="/tmp/b/src/calc.py", source_id="src/calc.py")
-    changes = diff_tree(old, new)
-    assert [(change.kind, change.path) for change in changes] == [("origin", "calculate")]
+def test_source_identity_ignores_checkout_display_path(tmp_path):
+    a = Recorder(scope=[], project_root=str(tmp_path/'a'))
+    b = Recorder(scope=[], project_root=str(tmp_path/'b'))
+    assert a._source_id(str(tmp_path/'a/src/calc.py')) == b._source_id(str(tmp_path/'b/src/calc.py'))
 
 
 def test_project_relative_ids_keep_same_basenames_distinct(tmp_path):
@@ -174,39 +174,17 @@ def test_agent_can_select_a_frame_and_inspect_local_state(tmp_path):
         "    assert calculate(3) == 9\n"
     )
 
-    baseline = invoke(tmp_path, "pytest", "test_state.py")
-    assert baseline.returncode == 1
-    first = json.loads((tmp_path / ".ldr" / "last.json").read_text())
-    recent = first["failures"][0]["recent_calls"]
-    selected = next(call["frame_id"] for call in recent if call["function"] == "calculate")
-    assert selected.endswith("calculate#1")
-
-    inspected = invoke(
-        tmp_path,
-        "inspect",
-        "test_state.py",
-        "--frame",
-        selected,
-    )
-    assert inspected.returncode == 1
-    payload = json.loads((tmp_path / ".ldr" / "last.json").read_text())
-    assert payload["inspection"]["matched"] is True
-    frame = payload["inspection"]["frames"][0]
-    assert frame["frame_id"] == selected
-    changes = [
-        change
-        for step in frame["state_steps"]
-        for change in step["changes"]
-    ]
-    assert {"name": "total", "before": "<unset>", "after": "4"} in changes
-    assert {"name": "total", "before": "4", "after": "8"} in changes
-    assert any(
-        change["name"] == "api_key" and change["after"] == "<secret: by name, 17 chars>"
-        for change in changes
-    )
-    output = (tmp_path / ".ldr" / "last.txt").read_text()
-    assert "STATE TRANSITIONS" in output
-    assert "very-secret-value" not in output
+    result = invoke(tmp_path, 'run', 'test_state.py', '--deep=calculate')
+    assert result.returncode == 1
+    from evidence_readers import read_saved
+    frames = json.loads(read_saved(tmp_path).stdout)['frames']
+    frame = next(f for f in frames if 'calculate#' in f['frame_id'])
+    saved = json.loads(read_saved(tmp_path, frame['frame_id'], limit=frame['observed']).stdout)['frame']
+    locals_ = [dict(step['locals']) for step in saved['steps']]
+    assert any(values.get('total', {}).get('value') == 4 for values in locals_)
+    assert any(values.get('total', {}).get('value') == 8 for values in locals_)
+    assert any(values.get('api_key') == {'status':'redacted'} for values in locals_)
+    assert saved['observed'] == saved['retained'] == len(saved['steps'])
 
 
 def test_pytest_collection_does_not_consume_runtime_budget(tmp_path):
@@ -226,16 +204,16 @@ def test_pytest_collection_does_not_consume_runtime_budget(tmp_path):
 
     result = invoke(
         tmp_path,
-        "pytest",
+        "run",
         "test_late.py::test_late",
         "--only",
         str(tmp_path),
     )
     assert result.returncode == 1
-    payload = json.loads((tmp_path / ".ldr" / "last.json").read_text())
+    payload = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())
     assert payload["status"]["trace_truncated"] is False
     assert any(failure["function"] == "fail_at_runtime" for failure in payload["failures"])
-    assert "identity" not in (tmp_path / ".ldr" / "last.txt").read_text()
+    assert "identity" not in (tmp_path / ".ldr" / "latest/result.txt").read_text()
 
 
 def test_pytest_report_selects_late_failure_over_runtime_attribute_probes(tmp_path):
@@ -254,13 +232,13 @@ def test_pytest_report_selects_late_failure_over_runtime_attribute_probes(tmp_pa
 
     result = invoke(
         tmp_path,
-        "pytest",
+        "run",
         "test_overflow_report.py::test_overflow_report",
         "--only",
         str(tmp_path),
     )
     assert result.returncode == 1
-    payload = json.loads((tmp_path / ".ldr" / "last.json").read_text())
+    payload = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())
     unhandled = payload["failures"]
     assert any(
         failure["function"] == "actual_failure"
@@ -268,7 +246,7 @@ def test_pytest_report_selects_late_failure_over_runtime_attribute_probes(tmp_pa
         for failure in unhandled
     )
     assert not any("expected probe" in failure["error"] for failure in unhandled)
-    output = (tmp_path / ".ldr" / "last.txt").read_text()
+    output = (tmp_path / ".ldr" / "latest/result.txt").read_text()
     assert "actual_failure() ! RuntimeError: decisive late failure" in output
 
 
@@ -286,13 +264,13 @@ def test_every_repeated_call_is_recorded_and_the_late_causal_call_is_in_the_fail
 
     result = invoke(
         tmp_path,
-        "pytest",
+        "run",
         "test_hot_then_cause.py::test_hot_then_cause",
         "--only",
         str(tmp_path),
     )
     assert result.returncode == 1
-    payload = json.loads((tmp_path / ".ldr" / "last.json").read_text())
+    payload = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())
     assert payload["status"]["trace_truncated"] is False
     assert payload["status"]["overflow_transitions"] == 0
     assert payload["status"]["sampled_repetitions"] == 0
@@ -307,7 +285,7 @@ def test_every_repeated_call_is_recorded_and_the_late_causal_call_is_in_the_fail
     assert calculate["sample_frame_ids"] == [
         "test_hot_then_cause.py::test_hot_then_cause/test_hot_then_cause.py:calculate#1"
     ]
-    assert "calculate(value=3) -> 6" in (tmp_path / ".ldr" / "last.txt").read_text()
+    assert "calculate(value=3) -> 6" in (tmp_path / ".ldr" / "latest/result.txt").read_text()
 
 
 def test_sampled_hot_parent_does_not_discard_novel_causal_child(tmp_path):
@@ -328,13 +306,13 @@ def test_sampled_hot_parent_does_not_discard_novel_causal_child(tmp_path):
 
     result = invoke(
         tmp_path,
-        "pytest",
+        "run",
         "test_sampled_parent.py::test_sampled_parent",
         "--only",
         str(tmp_path),
     )
     assert result.returncode == 1
-    payload = json.loads((tmp_path / ".ldr" / "last.json").read_text())
+    payload = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())
     calculate = next(
         function
         for function in payload["frame_index"]["functions"]
@@ -344,7 +322,7 @@ def test_sampled_hot_parent_does_not_discard_novel_causal_child(tmp_path):
         "test_sampled_parent.py::test_sampled_parent"
         "/test_sampled_parent.py:wrapper#1001/test_sampled_parent.py:calculate#1"
     ]
-    assert "calculate(value=3) -> 6" in (tmp_path / ".ldr" / "last.txt").read_text()
+    assert "calculate(value=3) -> 6" in (tmp_path / ".ldr" / "latest/result.txt").read_text()
 
 
 def test_focused_state_history_records_every_step(tmp_path):
@@ -356,25 +334,13 @@ def test_focused_state_history_records_every_step(tmp_path):
         "    return total\n"
         "accumulate()\n"
     )
-    first = invoke(tmp_path, "run", "state_loop.py", "--no-prune")
-    assert first.returncode == 0
-    payload = json.loads((tmp_path / ".ldr" / "last.json").read_text())
-    selected = next(
-        frame["frame_id"]
-        for frame in payload["frame_index"]["frames"]
-        if frame["function"] == "accumulate"
-    )
-    second = invoke(
-        tmp_path,
-        "inspect",
-        "state_loop.py",
-        "--frame",
-        selected,
-    )
-    assert second.returncode == 0
-    frame = json.loads((tmp_path / ".ldr" / "last.json").read_text())["inspection"]["frames"][0]
-    assert len(frame["state_steps"]) == 43
-    assert frame["state_truncated"] is False
+    result = invoke(tmp_path, 'run', 'state_loop.py', '--deep=accumulate')
+    assert result.returncode == 0
+    from evidence_readers import read_saved
+    listing = json.loads(read_saved(tmp_path).stdout)['frames']
+    assert len(listing) == 1
+    frame = json.loads(read_saved(tmp_path, listing[0]['frame_id'], limit=listing[0]['observed']).stdout)['frame']
+    assert frame['observed'] == frame['retained'] == len(frame['steps']) == 43
 
 
 def test_focused_state_preserves_distinguishing_long_value_suffix(tmp_path):
@@ -386,21 +352,12 @@ def test_focused_state_preserves_distinguishing_long_value_suffix(tmp_path):
         "    return value\n"
         "choose()\n"
     )
-    broad = invoke(tmp_path, "run", "state_value.py")
-    assert broad.returncode == 0
-    payload = json.loads((tmp_path / ".ldr" / "last.json").read_text())
-    selected = next(
-        frame["id"]
-        for frame in payload["frame_index"]["frames"]
-        if frame["function"] == "choose"
-    )
-
-    focused = invoke(tmp_path, "inspect", "--frame-id", str(selected))
-    assert focused.returncode == 0
-    frame = json.loads((tmp_path / ".ldr" / "last.json").read_text())["inspection"]["frames"][0]
-    rendered = json.dumps(frame["state_steps"])
-    assert "FIRST" in rendered
-    assert "SECOND" in rendered
+    result = invoke(tmp_path, 'run', 'state_value.py', '--deep=choose')
+    assert result.returncode == 0
+    from evidence_readers import read_saved
+    frame = json.loads(read_saved(tmp_path, 'state_value.py:choose#1').stdout)['frame']
+    rendered = json.dumps(frame['steps'])
+    assert prefix + 'FIRST' in rendered and prefix + 'SECOND' in rendered
 
 
 def test_wildcard_inspection_exposes_late_stateful_invocation(tmp_path):
@@ -414,16 +371,10 @@ def test_wildcard_inspection_exposes_late_stateful_invocation(tmp_path):
         "    evaluate(Item(True))\n"
         "evaluate(Item(False))\n"
     )
-    first = invoke(tmp_path, "run", "stateful.py")
-    assert first.returncode == 0
-    payload = json.loads((tmp_path / ".ldr" / "last.json").read_text())
-    selector = next(
-        function["inspect_selector"]
-        for function in payload["frame_index"]["functions"]
-        if function["function"] == "evaluate"
-    )
-    second = invoke(tmp_path, "inspect", "stateful.py", "--frame", selector)
-    assert second.returncode == 0
-    inspected = json.loads((tmp_path / ".ldr" / "last.json").read_text())["inspection"]
-    assert inspected["match_count"] == 13
-    assert any("enabled=False" in frame["in"]["item"] for frame in inspected["frames"])
+    result = invoke(tmp_path, 'run', 'stateful.py', '--full')
+    assert result.returncode == 0
+    import sqlite3
+    with sqlite3.connect(tmp_path/'.ldr/traces.sqlite3') as connection:
+        frames = [json.loads(row[0]) for row in connection.execute("SELECT payload FROM stream_calls WHERE frame_id LIKE '%:evaluate#%'")]
+    assert len(frames) == 13
+    assert any('enabled=False' in frame['input_preview']['item'] for frame in frames)

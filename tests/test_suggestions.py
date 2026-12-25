@@ -45,8 +45,8 @@ def invoke(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def load_result(cwd: Path) -> tuple[str, dict]:
     result_dir = cwd / ".ldr"
     return (
-        (result_dir / "last.txt").read_text(),
-        json.loads((result_dir / "last.json").read_text()),
+        (result_dir / "latest/result.txt").read_text(),
+        json.loads((result_dir / "latest/result.json").read_text()),
     )
 
 
@@ -83,7 +83,7 @@ def make_flat_project(project: Path) -> None:
 def test_ranked_shortcut_finds_completed_production_frame_and_captures_state(tmp_path):
     make_flat_project(tmp_path)
 
-    broad = invoke(tmp_path, "pytest", "tests/test_checkout.py::test_checkout_total")
+    broad = invoke(tmp_path, "run", "tests/test_checkout.py::test_checkout_total")
     assert broad.returncode == 1
     text, payload = load_result(tmp_path)
 
@@ -92,35 +92,29 @@ def test_ranked_shortcut_finds_completed_production_frame_and_captures_state(tmp
     first = payload["suggestions"][0]
     assert first["function"] == "calculate_checkout"
     assert first["evidence"]["on_failed_branch"] is True
-    assert "SUGGESTED INSPECTIONS" in text
-    assert f"ldr inspect --frame-id {first['id']}" in text
-
-    focused = invoke(tmp_path, "inspect", "--frame-id", str(first["id"]))
-    assert focused.returncode == 1
-    focused_text, focused_payload = load_result(tmp_path)
-    assert focused_payload["inspection"]["matched"] is True
-    assert focused_payload["inspection"]["match_count"] == 1
-    state = focused_payload["inspection"]["frames"][0]["state_steps"]
-    changed_names = {
-        change["name"]
-        for step in state
-        for change in step["changes"]
-    }
-    assert {"subtotal", "discount", "total"} <= changed_names
-    assert "STATE TRANSITIONS" in focused_text
-    assert focused_payload["status"]["timing"]["total_seconds"] > 0
+    assert 'SUGGESTED PLACES TO LOOK' in text
+    assert first['frame_id'] in text
+    deep = invoke(tmp_path, 'run', 'tests/test_checkout.py::test_checkout_total', '--deep=calculate_checkout')
+    assert deep.returncode == 1
+    from evidence_readers import read_saved
+    listing = json.loads(read_saved(tmp_path).stdout)['frames']
+    assert len(listing) == 1
+    frame = json.loads(read_saved(tmp_path, listing[0]['frame_id'], limit=listing[0]['observed']).stdout)['frame']
+    names = {name for step in frame['steps'] for name,value in step['locals']}
+    assert {'subtotal','discount','total'} <= names
+    assert frame['observed'] == frame['retained'] == len(frame['steps'])
 
 
 def test_ranking_is_deterministic_and_downranks_diagnostic_noise(tmp_path):
     make_flat_project(tmp_path)
 
     first_run = invoke(
-        tmp_path, "pytest", "tests/test_checkout.py::test_checkout_total"
+        tmp_path, 'run', "tests/test_checkout.py::test_checkout_total"
     )
     assert first_run.returncode == 1
     _, first = load_result(tmp_path)
     second_run = invoke(
-        tmp_path, "pytest", "tests/test_checkout.py::test_checkout_total"
+        tmp_path, 'run', "tests/test_checkout.py::test_checkout_total"
     )
     assert second_run.returncode == 1
     _, second = load_result(tmp_path)
@@ -147,7 +141,7 @@ def test_ranking_does_not_reward_words_shared_with_the_error_text(tmp_path):
             "def test_it():\n"
             f"    assert {function}(1) == 3, 'wrong {text}'\n"
         )
-        broad = invoke(project, "pytest", "m.py::test_it")
+        broad = invoke(project, "run", "m.py::test_it")
         assert broad.returncode == 1
         _, payload = load_result(project)
         return [(item["score"], item["reasons"]) for item in payload["suggestions"]]
@@ -168,7 +162,7 @@ def test_ranking_does_not_reward_words_shared_with_the_error_text(tmp_path):
 def test_suggestion_evidence_lists_only_observed_facts(tmp_path):
     make_flat_project(tmp_path)
 
-    invoke(tmp_path, "pytest", "tests/test_checkout.py::test_checkout_total")
+    invoke(tmp_path, "run", "tests/test_checkout.py::test_checkout_total")
     _, payload = load_result(tmp_path)
 
     evidence = payload["suggestions"][0]["evidence"]
@@ -181,7 +175,7 @@ def test_wrong_explicit_scope_warns_and_names_detected_root(tmp_path):
 
     result = invoke(
         tmp_path,
-        "pytest",
+        "run",
         "tests/test_checkout.py::test_checkout_total",
         "--only",
         "src",
@@ -217,7 +211,7 @@ def test_ranked_shortcut_inspects_all_calls_when_repetition_is_evidence(tmp_path
         "    assert transform(3) == 7\n"
     )
 
-    broad = invoke(tmp_path, "pytest", "logic.py::test_transform_sequence")
+    broad = invoke(tmp_path, "run", "logic.py::test_transform_sequence")
     assert broad.returncode == 1
     _, payload = load_result(tmp_path)
     suggestion = next(
@@ -227,15 +221,12 @@ def test_ranked_shortcut_inspects_all_calls_when_repetition_is_evidence(tmp_path
     assert suggestion["match_strategy"] == "all_calls"
     assert suggestion["selector"].endswith("#*")
 
-    first_focus = invoke(tmp_path, "inspect", "--frame-id", str(suggestion["id"]))
-    assert first_focus.returncode == 1
-    _, focused = load_result(tmp_path)
-    assert focused["inspection"]["match_count"] == 2
-
-    second_focus = invoke(tmp_path, "inspect", "--frame-id", str(suggestion["id"]))
-    assert second_focus.returncode == 1
-    _, repeated = load_result(tmp_path)
-    assert repeated["inspection"]["match_count"] == 2
+    from evidence_readers import read_saved
+    frames = [frame for frame in payload['frame_index']['frames'] if frame['function']=='transform']
+    assert len(frames) == 2
+    for frame in frames:
+        detail = json.loads(read_saved(tmp_path, frame['frame_id']).stdout)
+        assert detail['state'] == 'kept'
 
 
 def test_input_mutator_outranks_read_only_predicate_and_shows_evidence(tmp_path):
@@ -254,7 +245,7 @@ def test_input_mutator_outranks_read_only_predicate_and_shows_evidence(tmp_path)
 
     broad = invoke(
         tmp_path,
-        "pytest",
+        "run",
         "pipeline.py::test_existing_value_survives_sentinel",
     )
     assert broad.returncode == 1

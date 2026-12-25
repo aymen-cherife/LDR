@@ -5,11 +5,15 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ldr.diff import diff_tree  # noqa: E402
+from ldr.call_stream import _prepare_call_python
 from ldr.fingerprint import is_digest  # noqa: E402
-from ldr.render import render_diff  # noqa: E402
-from ldr.tracer import Recorder  # noqa: E402
+
+from recorded_calls import Recorder  # noqa: E402
 from ldr import processes
+
+def signature(node):
+    return _prepare_call_python(node.in_fp, {}, node.out_fp, node.error)
+
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIX = os.path.join(HERE, "fixtures")
@@ -39,12 +43,8 @@ def test_change_beyond_the_preview_is_reported():
     new = record(lambda: v.consume(after))
     assert old.roots[0].in_ == new.roots[0].in_  # previews really are identical
 
-    changes = diff_tree(old.roots[0], new.roots[0])
-
-    assert changes, "a change at item 8 of 10 must not read as 'unchanged'"
-    text = render_diff(changes)
-    assert "consume" in text
-    assert "beyond the preview" in text
+    assert old.roots[0].in_fp['items'] != new.roots[0].in_fp['items']
+    assert signature(old.roots[0])[-1] != signature(new.roots[0])[-1]
 
 
 class Hooked:
@@ -174,8 +174,8 @@ def test_objects_with_different_state_are_different_and_equal_state_is_equal():
     same = record(lambda: v.accept(Slotted(3, "x")))
     other = record(lambda: v.accept(Slotted(4, "x")))
 
-    assert diff_tree(old.roots[0], same.roots[0]) == []
-    assert diff_tree(old.roots[0], other.roots[0])
+    assert signature(old.roots[0]) == signature(same.roots[0])
+    assert signature(old.roots[0]) != signature(other.roots[0])
 
 
 def _layout_samples():
@@ -390,11 +390,9 @@ def test_receiver_state_is_part_of_the_comparison():
         return [n for r in rec.roots for n in r.walk() if n.name.endswith("label")][0]
 
     assert "self" not in calls(old).in_  # previews are unchanged
-    assert diff_tree(calls(old), calls(same)) == []
-    changes = diff_tree(calls(old), calls(other))
-    assert changes, "same arguments, different receiver state, must not read as unchanged"
-    text = render_diff(changes)
-    assert "self" in text and "receiver" in text
+    assert signature(calls(old)) == signature(calls(same))
+    assert calls(old).in_fp['self'] != calls(other).in_fp['self']
+    assert signature(calls(old))[-1] != signature(calls(other))[-1]
 
 
 def test_receiver_with_unreadable_parts_is_marked_partial_not_dropped():
@@ -422,10 +420,8 @@ def test_dict_order_is_kept_but_set_order_is_not():
     new = record(lambda: v.accept({"b": 2, "a": 1}))
     assert old.roots[0].in_ == new.roots[0].in_  # previews stay sorted, as before
 
-    changes = diff_tree(old.roots[0], new.roots[0])
-
-    assert changes
-    assert "changed beyond the preview or in ordering" in render_diff(changes)
+    assert old.roots[0].in_fp['value'] != new.roots[0].in_fp['value']
+    assert signature(old.roots[0])[-1] != signature(new.roots[0])[-1]
 
 
 def test_set_fingerprints_do_not_depend_on_hash_randomization():
@@ -476,13 +472,8 @@ def test_equal_partial_receivers_are_equal_in_readable_parts_not_equal():
     locked = record(lambda: v.Account(10, guard=held).label("acct"))
     assert calls(free).in_fp["self"] == calls(locked).in_fp["self"]  # the lock is unreadable
 
-    changes = diff_tree(calls(free), calls(locked))
-
-    assert [c.kind for c in changes] == ["equal-readable"]
-    text = render_diff(changes)
-    assert "equal in the readable parts" in text
-    assert "not compared" in text
-    assert "no behavioural change" not in text.lower()
+    assert signature(calls(free)) == signature(calls(locked))
+    assert signature(calls(free))[0] is False  # partial is never proven equal
 
 
 def test_cli_does_not_report_no_change_for_partially_readable_receivers(tmp_path):
@@ -513,9 +504,9 @@ def test_cli_does_not_report_no_change_for_partially_readable_receivers(tmp_path
     assert run().returncode == 0
     (tmp_path / "app.py").write_text(script % "client.guard.acquire()\n")
 
-    result = run("--fail-on-change")
+    result = run()
 
-    payload = json.loads((tmp_path / ".ldr" / "last.json").read_text())
+    payload = json.loads((tmp_path / ".ldr" / "latest/result.json").read_text())
     assert payload["behavior"]["changed"] is False
     # Equal in the readable parts only: stated as not compared, never as the same.
     assert payload["status"]["reference"]["not_compared"] >= 1
@@ -528,4 +519,4 @@ def test_identical_long_values_are_equal():
 
     old = record(lambda: v.consume(list(range(500))))
     new = record(lambda: v.consume(list(range(500))))
-    assert diff_tree(old.roots[0], new.roots[0]) == []
+    assert signature(old.roots[0]) == signature(new.roots[0])

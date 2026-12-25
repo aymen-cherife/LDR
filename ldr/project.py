@@ -86,15 +86,39 @@ def detect_runner(target: str, arguments: list[str]) -> str:
             if index + 1 < len(parts) and search is None:
                 raise ValueError(f'module not found: {target}')
         return 'module'
-    if os.path.isdir(path) or '::' in target:
+    if '::' in target:
         return 'pytest'
+    if os.path.isdir(path):
+        if os.path.isfile(os.path.join(path, '__main__.py')):
+            raise ValueError(f'ambiguous directory with a script entry point: {target}; use its dotted module name or an explicit test file')
+        return 'pytest'
+    import ast
+    try:
+        with open(path, encoding="utf-8-sig") as source:
+            syntax = ast.parse(source.read(), filename=path)
+    except (OSError, UnicodeError, SyntaxError):
+        syntax = None
+    if syntax is not None:
+        tests = any(
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+            or isinstance(node, ast.ClassDef) and (
+                node.name.startswith("Test") and any(isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and member.name.startswith("test_") for member in node.body) or any(
+                    isinstance(base, ast.Attribute) and base.attr == "TestCase"
+                    or isinstance(base, ast.Name) and base.id == "TestCase" for base in node.bases))
+            for node in syntax.body)
+        script_entry = any(isinstance(node, ast.If) and "__name__" in ast.unparse(node.test)
+                           and "__main__" in ast.unparse(node.test) for node in syntax.body)
+        if tests and script_entry:
+            raise ValueError(f"ambiguous script entry point and test definitions: {target}")
+        if tests:
+            return "pytest"
     basename = os.path.basename(path)
     if basename.startswith('test_') or basename.endswith('_test.py'):
         return 'pytest'
     # Several explicit test targets cannot silently turn a script into pytest.
     for item in arguments:
         if item.startswith('-'):
-            continue
+            break
         candidate = item.split('::', 1)[0]
         name = os.path.basename(candidate)
         if os.path.exists(candidate) and (

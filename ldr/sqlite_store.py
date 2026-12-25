@@ -143,7 +143,7 @@ CREATE TABLE IF NOT EXISTS run_rng (
     run_id TEXT NOT NULL, name TEXT NOT NULL, payload TEXT NOT NULL,
     PRIMARY KEY (run_id, name)
 ) WITHOUT ROWID;
--- Parts of a run's result that did not fit in the short .ldr/last.json, whole.
+-- Parts of a run's result that did not fit in the short .ldr/latest/result.json, whole.
 CREATE TABLE IF NOT EXISTS run_sections (
     run_id TEXT NOT NULL REFERENCES runs(id), name TEXT NOT NULL, payload TEXT NOT NULL,
     PRIMARY KEY (run_id, name)
@@ -209,48 +209,33 @@ def prepare_writer(connection, *, allow_mode_change=False, busy_timeout=DEFAULT_
         connection.execute("PRAGMA synchronous = NORMAL")
 
 
-def _upgrade_value_sizes(connection):
-    columns = {row[1] for row in connection.execute("PRAGMA table_info(value_sizes)")}
-    if "address" not in columns:
+def _validate_layout(path):
+    """Inspect existing evidence read-only before changing any SQLite pragma."""
+    from contextlib import closing
+    if not path.exists() or path.stat().st_size == 0:
         return
-    # Keep legacy evidence verbatim; previous-run comparison uses call_records
-    # and therefore needs no conversion or read on the recording hot path.
-    with connection:
-        connection.execute("BEGIN IMMEDIATE")
-        connection.execute("ALTER TABLE value_sizes RENAME TO value_sizes_legacy")
-        connection.execute("""CREATE TABLE value_sizes (
-            run_id TEXT NOT NULL, worker TEXT NOT NULL, ordinal INTEGER NOT NULL,
-            phase TEXT NOT NULL, role TEXT NOT NULL, name TEXT NOT NULL,
-            type TEXT NOT NULL, nodes INTEGER NOT NULL)""")
+    with closing(sqlite3.connect(":memory:")) as expected, closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as actual:
+        expected.executescript(SCHEMA)
+        def layout(connection):
+            tables = [row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+            return {name: connection.execute('PRAGMA table_info("' + name.replace('"', '""') + '")').fetchall() for name in tables}
+        if layout(actual) != layout(expected):
+            raise ValueError(f"old database layout at {path}; use a new .ldr store in a separate working directory. Existing evidence was not changed.")
 
 
 def value_size_rows(connection, run_id):
-    """Return canonical address-based evidence from either size representation."""
-    tables = {row[0] for row in connection.execute(
-        "SELECT name FROM sqlite_master WHERE type='table'")}
-    rows = []
-    if "value_sizes" in tables:
-        columns = {row[1] for row in connection.execute("PRAGMA table_info(value_sizes)")}
-        if "address" in columns:
-            rows.extend(connection.execute(
-                "SELECT worker,address,phase,role,name,type,nodes FROM value_sizes WHERE run_id=?",
-                (run_id,)))
-        else:
-            records = "SELECT run_id,worker,ordinal,frame_id FROM call_records"
-            if "call_records_stage" in tables:
-                records += " UNION ALL SELECT run_id,worker,ordinal,frame_id FROM call_records_stage"
-            rows.extend(connection.execute(
-                "SELECT s.worker,r.frame_id,s.phase,s.role,s.name,s.type,s.nodes "
-                f"FROM value_sizes s LEFT JOIN ({records}) r "
-                "ON (s.run_id,s.worker,s.ordinal)=(r.run_id,r.worker,r.ordinal) WHERE s.run_id=?",
-                (run_id,)))
-    if "value_sizes_legacy" in tables:
-        rows.extend(connection.execute(
-            "SELECT worker,address,phase,role,name,type,nodes FROM value_sizes_legacy WHERE run_id=?",
-            (run_id,)))
+    """Resolve supported ordinal-keyed size evidence through the call records."""
+    rows = connection.execute(
+        "SELECT s.worker,r.frame_id,s.phase,s.role,s.name,s.type,s.nodes "
+        "FROM value_sizes s LEFT JOIN ("
+        "SELECT run_id,worker,ordinal,frame_id FROM call_records UNION ALL "
+        "SELECT run_id,worker,ordinal,frame_id FROM call_records_stage) r "
+        "ON (s.run_id,s.worker,s.ordinal)=(r.run_id,r.worker,r.ordinal) WHERE s.run_id=?", (run_id,)).fetchall()
     if any(row[1] is None for row in rows):
         raise sqlite3.IntegrityError("a value_sizes key has no matching call record")
     return sorted(rows)
+
 
 
 def _json(value):
@@ -376,6 +361,7 @@ class TraceStore:
         except FileExistsError:
             pass
         path = directory / "traces.sqlite3"
+        _validate_layout(path)
         descriptor = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
         os.close(descriptor)
         store = cls(
@@ -400,14 +386,9 @@ class TraceStore:
             # retain their existing conversion during retention maintenance.
             if empty and connection.execute("PRAGMA auto_vacuum").fetchone() != (2,):
                 connection.execute("VACUUM")
-            _upgrade_value_sizes(connection)
             connection.executescript(SCHEMA)
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
-                for table in ("call_records", "call_records_stage"):
-                    columns = connection.execute(f"PRAGMA table_info({table})")
-                    if not any(column[1] == "verdict" for column in columns):
-                        connection.execute(f"ALTER TABLE {table} ADD COLUMN verdict TEXT")
                 connection.execute(
                     "INSERT INTO runs VALUES (?, ?, ?, NULL)",
                     (store.run_id, time_ns(), _json(invocation)),
@@ -680,7 +661,7 @@ class TraceStore:
 
     @staticmethod
     def read_environment(directory, run_id):
-        """Read-only lookup for ``ldr show``: (run id, record or None)."""
+        """Read-only environment lookup: (run id, record or None)."""
         path = Path(directory, "traces.sqlite3").resolve().as_uri()
         with closing(sqlite3.connect(path + "?mode=ro", uri=True)) as connection:
             row = TraceStore._find_run(connection, run_id)

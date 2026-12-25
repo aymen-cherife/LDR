@@ -152,7 +152,6 @@ class WorkerCapture(RuntimeCapture):
                         "dropped_nodes",
                         "sampled_nodes",
                         "truncated",
-                        "inspection_matches",
                     )
                 },
             )

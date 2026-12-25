@@ -208,53 +208,54 @@ def publication_error(run_id, path, error):
 
 
 def publish_result(directory, name, text, payload, *, full_payload=None):
-    """Save the run result before publishing its latest pointer and mirrors."""
+    """Write owned evidence first, then atomically publish the bounded latest result."""
     import sqlite3
     from pathlib import Path
     from contextlib import closing
-    import time
+    import uuid
     run_id = payload.get("status", {}).get("run_id")
-    path = os.path.join(directory, name + ".json")
+    path = os.path.join(directory, "latest", name + ".json")
     try:
         with publication_lock(directory):
-            full_path = None
-            if run_id or full_payload is not None or len(json.dumps(payload, sort_keys=True, separators=(",", ":"))) >= 30_000:
-                import uuid
-                owned = os.path.join(directory, "runs", run_id or uuid.uuid4().hex)
-                path = os.path.join(owned, name + ".json")
-                full_characters = atomic_json(path, payload if full_payload is None else full_payload)
-                full_path = path
-                path = os.path.join(owned, name + ".txt")
-                atomic_text(path, text)
-                started = time.time_ns()
-                database = os.path.join(directory, "traces.sqlite3")
-                if os.path.isfile(database):
-                    with closing(sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True)) as connection:
-                        row = connection.execute("SELECT started_ns FROM runs WHERE id=?", (run_id,)).fetchone()
+            owned = os.path.join(directory, "runs", run_id or uuid.uuid4().hex)
+            path = os.path.join(owned, name + ".json")
+            full_characters = atomic_json(path, payload if full_payload is None else full_payload)
+            full_path = path
+            atomic_text(os.path.join(owned, name + ".txt"), text)
+            started = os.stat(full_path).st_mtime_ns
+            latest = os.path.join(directory, "latest", name + ".json")
+            try:
+                with open(latest, encoding="utf-8") as handle:
+                    previous_id = json.load(handle).get("status", {}).get("run_id")
+            except FileNotFoundError:
+                previous_id = None
+            previous_started = -1
+            database = os.path.join(directory, "traces.sqlite3")
+            if os.path.isfile(database):
+                with closing(sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+                    row = connection.execute("SELECT started_ns FROM runs WHERE id=?", (run_id,)).fetchone()
                     if row is not None:
                         started = row[0]
-                pointer = os.path.join(directory, "latest", name + ".json")
-                try:
-                    with open(pointer, encoding="utf-8") as handle:
-                        previous = json.load(handle)
-                except FileNotFoundError:
-                    previous = {}
-                if previous.get("started_ns", -1) > started:
-                    return
-            path = os.path.join(directory, name + ".txt")
-            atomic_text(path, text)
-            path = os.path.join(directory, name + ".json")
-            if full_payload is not None and full_path:
+                    row = connection.execute("SELECT started_ns FROM runs WHERE id=?", (previous_id,)).fetchone()
+                    if row is not None:
+                        previous_started = row[0]
+            elif previous_id:
+                previous_path = os.path.join(directory, "runs", previous_id, name + ".json")
+                if os.path.isfile(previous_path):
+                    previous_started = os.stat(previous_path).st_mtime_ns
+            if previous_started > started:
+                return
+            if full_payload is not None:
                 payload = dict(payload)
                 summary = dict(payload.get("summary") or {})
                 payload["summary"] = summary
                 summary["full_result"] = {
                     "path": os.path.relpath(full_path, directory),
                     "characters": full_characters}
-            atomic_json(path, bounded_result(payload, directory, full_path) if full_path else payload)
-            if run_id:
-                path = pointer
-                atomic_json(path, {"run_id": run_id, "started_ns": started})
+            path = os.path.join(directory, "latest", name + ".txt")
+            atomic_text(path, text)
+            path = latest
+            atomic_json(path, bounded_result(payload, directory, full_path))
     except (OSError, sqlite3.Error, ValueError) as error:
         return publication_error(run_id or "unknown", path, error)
 
@@ -368,4 +369,7 @@ def expand_result(payload, directory):
 def read_result(path):
     """Read complete content from a bounded preview or a run-owned result."""
     with open(path, encoding="utf-8") as handle:
-        return expand_result(json.load(handle), os.path.dirname(os.fspath(path)))
+        directory = os.path.dirname(os.fspath(path))
+        if os.path.basename(directory) == "latest":
+            directory = os.path.dirname(directory)
+        return expand_result(json.load(handle), directory)

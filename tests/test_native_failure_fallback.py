@@ -73,9 +73,9 @@ if os.environ.get("LDR_RUN_CHILD") == "1":
 ''')
     (tmp_path/'app.py').write_text('def sample(value):\n return value\nsample("LDR_INJECTED_FAILURE")\n')
     env=dict(os.environ,PYTHONPATH=os.pathsep.join((str(hook),str(root))),PYTHONHASHSEED='0')
-    p=processes.run([sys.executable,'-m','ldr','run','app.py','--timeout=0'],cwd=tmp_path,env=env,capture_output=True,text=True)
+    p=processes.run([sys.executable,'-m','ldr','run','app.py'],cwd=tmp_path,env=env,capture_output=True,text=True)
     assert p.returncode==0, p.stderr
-    result=json.loads((tmp_path/'.ldr/last.json').read_text())
+    result=json.loads((tmp_path/'.ldr/latest/result.json').read_text())
     failures=result['status']['native_failures']
     assert failures['total'] >= 1
     assert any(e['exception']=='builtins.ValueError' and e['message']=='injected failure' and e['function']=='sample' for e in failures['entries'])

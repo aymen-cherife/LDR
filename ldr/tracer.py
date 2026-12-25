@@ -302,10 +302,8 @@ class Recorder:
         lines_for: set[str] | None = None,
         project_root: str | None = None,
         display_root: str | None = None,
-        focus_frame: str | None = None,
         deep_functions: list[str] | None = None,
         boundary_modules: list[str] | None = None,
-        build_tree: bool = True,
         uncapped: list[str] | None = None,
     ):
         self._forked = _forked_process
@@ -317,9 +315,7 @@ class Recorder:
         self.display_root = os.path.realpath(display_root or os.getcwd())
         # False: no node is built per call. The calls are in SQLite, and the report reads
         # them from there. Light entries keep addresses and failures working.
-        self.build_tree = build_tree
         self.lines_for = lines_for or set()
-        self.focus_frame = focus_frame
         self.frame_prefix = ""
         self.call_stream = None
         # Per live recorded call: (frame, receiver object or None, receiver not re-read).
@@ -337,7 +333,6 @@ class Recorder:
         self.boundaries = None
         self._deep_codes: set[object] = set()
         self._global_lines = False
-        self.inspection_matches = 0
         self.roots: list[Node] = []
         self.n_nodes = 0
         self.dropped_nodes = 0
@@ -467,10 +462,10 @@ class Recorder:
             callsite = f"{self._display_path(caller.f_code.co_filename)}:{caller.f_lineno}"
         return source_id, module, line, file, callsite
 
-    def _arguments(self, code, frame, *, detailed: bool = False) -> dict[str, str]:
+    def _arguments(self, code, frame) -> dict[str, str]:
         names = self._argument_names(code)
         return {
-            name: (capture_state if detailed else capture)(frame.f_locals[name], name)
+            name: capture(frame.f_locals[name], name)
             for name in names
             if name in frame.f_locals and name not in ("self", "cls")
         }
@@ -665,12 +660,6 @@ class Recorder:
                 changes[name] = {"before": before, "after": after}
         return changes
 
-    @classmethod
-    def _finish_mutable_argument_evidence(cls, entry: Node, frame) -> None:
-        """Record only in-place changes visible through the original object."""
-        entry.input_changes.update(
-            cls._changed_arguments(entry.__dict__.get("_mutable_argument_evidence", {}), frame)
-        )
 
     def begin_test(self, root: str, code=None, partition: str = "") -> None:
         """Make ``root`` (a pytest node id) the root of the addresses that follow.
@@ -683,9 +672,6 @@ class Recorder:
         self._root_counts = {}
         self.frame_prefix = partition
 
-    @staticmethod
-    def _entry_segment(entry: Node | _Shadow | None) -> str:
-        return entry.__dict__.get("_segment", "") if isinstance(entry, Node) else ""
 
     def _address_key(self, code) -> tuple[int, str]:
         entry = self._address_keys.get(_object_id(code))
@@ -713,45 +699,11 @@ class Recorder:
         number = seen.get(key, 0) + 1
         seen[key] = number
         root_test = parent is None and code is self._test_code and number == 1 and base
-        if not self.build_tree:
-            address = next(self._address_sequence)
-            if root_test:
-                text = base
-            else:
-                text = f"{base}/{name}#{number}" if base else f"{name}#{number}"
-            self._addresses[address] = text
-            return address, ""
-        segment = f"{name}#{number}"
-        return (base if root_test else f"{base}/{segment}" if base else segment), segment
+        address = next(self._address_sequence)
+        text = base if root_test else f"{base}/{name}#{number}" if base else f"{name}#{number}"
+        self._addresses[address] = text
+        return address, ""
 
-    def _new_node(self, code, frame, frame_id: str, *, detailed: bool = False) -> Node:
-        source_id, module, line, file, callsite = self._metadata(code, frame)
-        try:
-            arguments = self._arguments(code, frame, detailed=detailed)
-        except Exception:
-            arguments = {}
-        try:
-            with self._no_ceiling(code):
-                argument_fps = self._argument_fingerprints(code, frame, entering=True)
-        except Exception:
-            argument_fps = {}
-        node = Node(
-            name=code.co_qualname,
-            in_=arguments,
-            in_fp=argument_fps,
-            module=module,
-            file=file,
-            source_id=source_id,
-            line=line,
-            callsite=callsite,
-            frame_id=frame_id,
-        )
-        node.__dict__["_fid"] = _object_id(frame)
-        node.__dict__["_code"] = code
-        node.__dict__["_mutable_argument_evidence"] = self._mutable_argument_evidence(
-            code, frame
-        )
-        return node
 
     def _new_shadow(
         self,
@@ -781,12 +733,6 @@ class Recorder:
         else:
             stack[0][0].children.append(node)
 
-    def _focus_matches(self, frame_id: str, segment: str) -> bool:
-        if not self.focus_frame:
-            return False
-        if self.focus_frame.endswith("#*"):
-            return segment.startswith(self.focus_frame[:-1])
-        return frame_id == self.focus_frame
 
     def _timing_parent(self, frame):
         caller = frame.f_back
@@ -800,7 +746,7 @@ class Recorder:
             caller = caller.f_back
         return None
 
-    def _start_capture(self, code, frame, frame_id, identity, at, node=None):
+    def _start_capture(self, code, frame, frame_id, identity, at):
         parent_fid = None
         stack = _stack.get()
         if self.call_stream is not None:
@@ -826,11 +772,7 @@ class Recorder:
         if self.call_stream is None:
             return
         with self._no_ceiling(code):
-            inputs = (
-                node.in_fp
-                if node is not None
-                else self._argument_fingerprints(code, frame, True, parent_fid)
-            )
+            inputs = self._argument_fingerprints(code, frame, True, parent_fid)
         function = f"{self.frame_prefix}{identity}"
         if function not in self.call_stream.locations:
             self.call_stream.locations[function] = (
@@ -847,13 +789,13 @@ class Recorder:
         if self.call_stream.full_tests and type(frame_id) is int:
             detail_address = self._addresses[frame_id]
         detail = self.call_stream.note_call(function, deep, detail_address)
-        if detail and not self.build_tree and node is None:
+        if detail:
             evidence = self._mutable_argument_evidence(code, frame)
             if evidence:
                 state.mutable = evidence
         preview = None
         if detail:
-            preview = node.in_ if node is not None else self._arguments(code, frame)
+            preview = self._arguments(code, frame)
         if deep and code not in self._deep_codes:
             if not self._global_lines:
                 mon = sys.monitoring
@@ -984,20 +926,10 @@ class Recorder:
             parent = stack[0] if stack else None
             key, identity = self._address_key(code)
             frame_id, segment = self._next_address(code, parent, key, identity)
-            if not self.build_tree:
-                entry = self._new_shadow(code, frame, frame_id)
-                self._start_capture(code, frame, frame_id, identity, at)
-                _push_stack(entry, self._addresses[frame_id], stack)
-                return
-            focused = self._focus_matches(frame_id, segment)
-            entry = self._new_node(code, frame, frame_id, detailed=focused)
-            entry.__dict__["_segment"] = segment
-            self._attach(entry, stack)
-            self.n_nodes += 1
-            if focused:
-                self.inspection_matches += 1
-            self._start_capture(code, frame, frame_id, identity, at, entry)
-            _push_stack(entry, frame_id, stack)
+            entry = self._new_shadow(code, frame, frame_id)
+            self._start_capture(code, frame, frame_id, identity, at)
+            _push_stack(entry, self._addresses[frame_id], stack)
+            return
         except BaseException as error:
             kind = type(error)
             if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
@@ -1042,60 +974,9 @@ class Recorder:
         )
         self.boundaries.start(_object_id(frame), module, code.co_qualname, site, bindings)
 
-    @staticmethod
-    def _state_locals(frame) -> dict[str, str]:
-        captured: dict[str, str] = {}
-        for name, value in frame.f_locals.items():
-            if name in ("self", "cls") or name.startswith("__"):
-                continue
-            captured[name] = capture_state(value, name)
-        return captured
 
-    @staticmethod
-    def _state_changes(before: dict[str, str], after: dict[str, str]) -> list[dict[str, str]]:
-        changes = []
-        for name in sorted(set(before) | set(after)):
-            left = before.get(name, "<unset>")
-            right = after.get(name, "<deleted>")
-            if left != right:
-                changes.append({"name": name, "before": left, "after": right})
-        return changes
 
-    def _append_state_step(
-        self,
-        entry: Node,
-        code,
-        line: int,
-        before: dict[str, str],
-        after: dict[str, str],
-    ) -> None:
-        statement = redact_source_line(linecache.getline(code.co_filename, line).strip())
-        entry.state_steps.append(
-            {
-                "line": line,
-                "statement": statement,
-                "changes": self._state_changes(before, after),
-            }
-        )
 
-    def _capture_state_transition(self, code, frame, next_line: int | None) -> None:
-        if not self.focus_frame:
-            return
-        matched = self._matching_stack(frame)
-        if matched is None:
-            return
-        entry = matched[1]
-        if not isinstance(entry, Node) or not self._focus_matches(
-            entry.frame_id, self._entry_segment(entry)
-        ):
-            return
-        current = self._state_locals(frame)
-        previous = entry.__dict__.get("_state_locals")
-        previous_line = entry.__dict__.get("_state_line")
-        if previous is not None and previous_line is not None:
-            self._append_state_step(entry, code, previous_line, previous, current)
-        entry.__dict__["_state_locals"] = current
-        entry.__dict__["_state_line"] = next_line
 
     def _on_line(self, code, line_number):
         try:
@@ -1109,8 +990,6 @@ class Recorder:
                 self.call_stream.record_line(_object_id(frame), line_number)
             if code in self._deep_codes:
                 self.call_stream.record_deep(frame, line_number, "line")
-            if self.focus_frame:
-                self._capture_state_transition(code, frame, line_number)
         except BaseException as error:
             kind = type(error)
             if not isinstance(error, Exception) and not (kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"):
@@ -1218,10 +1097,6 @@ class Recorder:
             if reference is not None and (state is None or state.generator is not reference):
                 return
             entry = state.suspended_entry if state is not None else None
-            if isinstance(entry, Node):
-                timing = state.timing
-                if timing is not None:
-                    self._set_node_timing(entry, timing.snapshot(perf_counter_ns(), complete=False))
             if self.call_stream is not None:
                 active = self.call_stream.active.pop(fid, None)
                 deep = self.call_stream.deep.pop(fid, None)
@@ -1287,34 +1162,27 @@ class Recorder:
                 state.sizes = state.immutable = state.receiver = state.mutable = None
             return
         parent_stack, entry, root = matched
-        node_retained = isinstance(entry, Node)
-        if isinstance(timing, tuple) and (node_retained or error is not None):
+        if isinstance(timing, tuple) and error is not None:
             timing = timing[0].snapshot(timing[1], complete=True)
-        frame_id = entry.frame_id if node_retained else self._addresses[entry.address]
+        frame_id = self._addresses[entry.address]
         stream = self.call_stream
         out = out_fp = None
         if error is None:
-            if node_retained or (stream is not None and stream.detail_for(frame)):
+            if stream is not None and stream.detail_for(frame):
                 out = capture(return_value)
-            if node_retained or stream is not None:
+            if stream is not None:
                 with self._no_ceiling(code):
                     details = fingerprint_details(return_value)
                     out_fp = details[0]
                 if details.visited:
                     self._note_walk(frame, "exit", None, details)
                 self._charge(code, details.visited)
-        if isinstance(entry, Node) and self._focus_matches(
-            entry.frame_id, self._entry_segment(entry)
-        ):
-            self._capture_state_transition(code, frame, None)
-        if isinstance(entry, Node):
-            self._finish_mutable_argument_evidence(entry, frame)
         state = self._invocations.get(self._entry_fid(entry))
         if state is not None:
             state.suspended_entry = None
         _stack.set(parent_stack)
         changes = None
-        if state is not None and not isinstance(entry, Node):
+        if state is not None:
             saved, state.mutable = state.mutable, None
             if saved:
                 changes = self._changed_arguments(saved, frame)
@@ -1363,14 +1231,6 @@ class Recorder:
             self._set_node_timing(promoted, timing)
             self._attach(promoted, parent_stack)
             return
-
-        self._set_node_timing(entry, timing)
-        entry.out = out
-        entry.out_fp = out_fp
-        entry.error = error
-        if error is None:
-            for child in entry.children:
-                _mark_handled(child)
 
     def _on_return(self, code, offset, retval):
         try:
@@ -1545,8 +1405,7 @@ class Recorder:
         if sys.version_info >= (3, 13):
             callbacks[events.C_RETURN] = self._on_c_return
         self._global_lines = bool(
-            self.focus_frame
-            or (self.call_stream is not None and self.call_stream.store.capture_lines)
+            self.call_stream is not None and self.call_stream.store.capture_lines
         )
         if self._global_lines or self.deep_functions:
             callbacks[events.LINE] = self._on_line
@@ -1611,14 +1470,6 @@ class Recorder:
         self._tool_id = None
         self._registered_events.clear()
         _stack.set(())
-        stopped = perf_counter_ns()
-        for fid, state in tuple(self._invocations.items()):
-            entry = state.suspended_entry
-            if isinstance(entry, Node) and entry.out is None and entry.error is None:
-                entry.out = "<suspended>"
-                timing = state.timing
-                if timing is not None:
-                    self._set_node_timing(entry, timing.snapshot(stopped, complete=False))
         for fid in tuple(self._invocations):
             self._release_frame(fid)
         self._addresses.clear()

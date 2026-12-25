@@ -141,7 +141,7 @@ def dump(directory, *, include_records=False, include_verdicts=False):
                 result[table]["records"] = records
         if include_verdicts:
             result["verdicts"] = verdicts(connection, run)
-    path = os.path.join(directory, ".ldr", "last.json")
+    path = os.path.join(directory, ".ldr", "latest", "result.json")
     if os.path.exists(path):
         from ldr.store import read_result
         document = clean(read_result(path))
@@ -164,9 +164,9 @@ def dump(directory, *, include_records=False, include_verdicts=False):
                         cleaned.append([worker, json.dumps(summary, sort_keys=True)])
                     result[section] = cleaned
         text = json.dumps(document, sort_keys=True)
-        result["last.json"] = {"chars": len(text), "sha": hashlib.sha256(text.encode()).hexdigest()[:16]}
+        result["result.json"] = {"chars": len(text), "sha": hashlib.sha256(text.encode()).hexdigest()[:16]}
         if include_records:
-            result["last.json"]["records"] = document
+            result["result.json"]["records"] = document
     return result
 
 

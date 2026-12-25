@@ -324,12 +324,12 @@ _TABLES = (
     "call_records_stage", "call_lookup_stage", "stream_summary", "stream_value_budget",
     "stream_values", "stream_deep_budget", "stream_deep_frames", "stream_deep_steps",
     "stream_boundary_budget", "stream_boundaries", "run_environment", "run_tests", "run_rng",
-    "run_sections", "value_sizes", "value_sizes_legacy",
+    "run_sections", "value_sizes",
 )
 
 
 def run_tables(connection):
-    """Managed evidence tables present in this database, including legacy sizes."""
+    """Managed evidence tables present in this database, using the current layout."""
     present = {row[0] for row in connection.execute(
         "SELECT name FROM sqlite_master WHERE type='table'")}
     return tuple(table for table in _TABLES if table in present)
@@ -396,15 +396,14 @@ def shrink(connection: sqlite3.Connection) -> bool:
     """Give the pages freed by deleted runs back to the file system. True when it was done.
 
     A database made with incremental auto-vacuum frees just the empty pages at the end of
-    the file. An older database is converted by one VACUUM, which rewrites it once. If
+    the file. Other databases are not converted. If
     another process holds the database, the file stays as it is: nothing is lost.
     """
     try:
         if connection.execute("PRAGMA auto_vacuum").fetchone() == (2,):
             connection.execute("PRAGMA incremental_vacuum").fetchall()
         else:
-            connection.execute("PRAGMA auto_vacuum = INCREMENTAL")
-            connection.execute("VACUUM")
+            return False
         connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
         return True
     except sqlite3.Error:

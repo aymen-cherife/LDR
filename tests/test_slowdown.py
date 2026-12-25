@@ -47,7 +47,7 @@ def stored(project):
 
 
 def shown(project):
-    return json.loads((project / ".ldr" / "last.json").read_text(encoding="utf-8"))["status"]
+    return json.loads((project / ".ldr" / "latest/result.json").read_text(encoding="utf-8"))["status"]
 
 
 def runs(project):

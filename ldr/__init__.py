@@ -7,14 +7,13 @@ program load only what they use. The public names below are loaded on first use.
 __version__ = "0.6.0"
 
 __all__ = [
-    "Node", "Recorder", "diff_tree", "mark_unstable", "node_hash",
-    "render_run", "render_diff", "render_call_chain", "__version__",
+    "Node", "Recorder",
+    "render_run",  "__version__",
 ]
 
 _WHERE = {
     "Node": "node", "Recorder": "tracer",
-    "diff_tree": "diff", "mark_unstable": "diff", "node_hash": "diff",
-    "render_run": "render", "render_diff": "render", "render_call_chain": "render",
+    "render_run": "render",
 }
 
 

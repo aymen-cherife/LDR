@@ -43,3 +43,38 @@ def test_module_detection_does_not_import_the_package(tmp_path, monkeypatch):
     (tmp_path / 'pkg/__init__.py').write_text('raise AssertionError("must not import")\n')
     (tmp_path / 'pkg/app.py').write_text('print(42)\n')
     assert detect_runner('pkg.app', []) == 'module'
+
+
+def test_pytest_functions_in_a_nonstandard_filename(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path/'checks.py').write_text('def test_ok():\n    assert True\n')
+    assert detect_runner('checks.py', []) == 'pytest'
+
+
+def test_script_entrypoint_and_tests_are_explicitly_ambiguous(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path/'app.py').write_text('def test_ok(): pass\nif __name__ == "__main__": print(42)\n')
+    with pytest.raises(ValueError, match='ambiguous'):
+        detect_runner('app.py', [])
+
+
+def test_script_option_values_are_not_additional_pytest_targets(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path/'app.py').write_text('print(42)\n')
+    (tmp_path/'tests').mkdir()
+    assert detect_runner('app.py', ['--project-root','tests']) == 'run'
+    assert detect_runner('app.py', ['--','tests']) == 'run'
+
+
+def test_class_name_alone_does_not_turn_a_script_into_pytest(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path/'app.py').write_text('class TestValue: pass\nprint(TestValue())\n')
+    assert detect_runner('app.py', []) == 'run'
+
+
+def test_directory_with_a_script_entry_point_is_explicitly_ambiguous(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path/'package').mkdir()
+    (tmp_path/'package/__main__.py').write_text('print(42)\n')
+    with pytest.raises(ValueError, match='ambiguous'):
+        detect_runner('package', [])

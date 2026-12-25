@@ -8,7 +8,7 @@ from test_child_process import launch as original_launch, environment
 
 def launch(*args, **kwargs):
     result = original_launch(*args, **kwargs)
-    status = json.loads((args[0] / ".ldr/last.json").read_text())["status"]
+    status = json.loads((args[0] / ".ldr/latest/result.json").read_text())["status"]
     for name in ("native_failures", "native_capture_failures", "callback_failures"):
         assert status[name]["total"] == 0, status[name]
     return result
@@ -37,7 +37,7 @@ def test_suspended_at_stop_leaves_no_per_frame_maps(tmp_path):
     repo = Path(__file__).resolve().parents[1]
     env = environment()
     env["PYTHONPATH"] = os.pathsep.join((str(hooks), str(repo)))
-    launch(tmp_path, "run", "app.py", "--timeout=0", env=env)
+    launch(tmp_path, "run", "app.py", env=env)
     assert json.loads(output.read_text()) == dict.fromkeys(
         ("_invocations", "_addresses", "_pending_cleanup_ids", "_generator_ids"), 0)
 
@@ -57,7 +57,7 @@ def test_generator_receiver_cycle_is_not_kept_alive_by_the_recorder(tmp_path, sl
         "del owner,generator\n"
         "gc.collect()\n"
         "assert reference() is None\n")
-    launch(tmp_path, "run", "app.py", "--timeout=0")
+    launch(tmp_path, "run", "app.py")
 
 
 @pytest.mark.parametrize("mode", ("close", "gc", "async_close", "async_gc", "reuse"))
@@ -113,7 +113,7 @@ def test_invocation_maps_are_released_before_another_frame_can_use_them(tmp_path
     repo = Path(__file__).resolve().parents[1]
     env = environment()
     env["PYTHONPATH"] = os.pathsep.join((str(hooks), str(repo)))
-    launch(tmp_path, "run", "app.py", "--timeout=0", env=env)
+    launch(tmp_path, "run", "app.py", env=env)
 
 
 def test_generator_owner_lookup_does_not_keep_an_extra_reference():
@@ -195,7 +195,7 @@ def test_weak_owner_cleanup_preserves_observed_generator_finalization(tmp_path, 
         "generator=values([1,2])\nnext(generator)\n"
         + ("cycle=[generator]\ncycle.append(cycle)\ndel cycle\n" if cyclic else "")
         + "del generator\ngc.collect()\nassert closed==[True]\n")
-    launch(tmp_path, "run", "app.py", "--timeout=0")
+    launch(tmp_path, "run", "app.py")
     with sqlite3.connect(tmp_path / ".ldr/traces.sqlite3") as connection:
         rows = connection.execute(
             "SELECT error FROM call_records WHERE function LIKE '%:values'"
@@ -238,7 +238,7 @@ def test_user_weakref_callback_cannot_retire_a_generator_before_its_finalizer(tm
         "def values(arg):\n try:\n  yield arg\n finally:\n  closed.append(True)\n"
         "generator=values([1,2])\nreference=weakref.ref(generator,notified)\n"
         "next(generator)\ndel generator\ngc.collect()\nassert closed==[True]\n")
-    launch(tmp_path, "run", "app.py", "--timeout=0")
+    launch(tmp_path, "run", "app.py")
     with sqlite3.connect(tmp_path / ".ldr/traces.sqlite3") as connection:
         assert connection.execute("SELECT error FROM call_records WHERE function LIKE '%:values'").fetchall() == [("GeneratorExit",)]
 

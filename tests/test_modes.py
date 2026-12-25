@@ -46,7 +46,7 @@ def made(tmp_path):
 
 
 def status(project):
-    return json.loads((project / ".ldr" / "last.json").read_text(encoding="utf-8"))["status"]
+    return json.loads((project / ".ldr" / "latest/result.json").read_text(encoding="utf-8"))["status"]
 
 
 def kept(project, address):
@@ -59,7 +59,7 @@ def kept(project, address):
 
 def test_the_default_keeps_detail_for_only_the_first_calls(tmp_path):
     made(tmp_path)
-    ldr(tmp_path, "pytest", "test_app.py", expected=0)
+    ldr(tmp_path, "run", "test_app.py", expected=0)
     assert status(tmp_path)["mode"] == "default"
     assert kept(tmp_path, "test_app.py::test_one/app.py:f#3") == 1
     assert kept(tmp_path, "test_app.py::test_one/app.py:f#20") == 0
@@ -67,7 +67,7 @@ def test_the_default_keeps_detail_for_only_the_first_calls(tmp_path):
 
 def test_full_for_one_test_keeps_every_call_of_that_test_only(tmp_path):
     made(tmp_path)
-    ldr(tmp_path, "pytest", "test_app.py", "--full=test_app.py::test_one", expected=0)
+    ldr(tmp_path, "run", "test_app.py", "--full=test_app.py::test_one", expected=0)
     assert status(tmp_path)["mode"] == "full=test_app.py::test_one"
     assert kept(tmp_path, "test_app.py::test_one/app.py:f#20") == 1
     assert kept(tmp_path, "test_app.py::test_two/app.py:f#20") == 0
@@ -75,7 +75,7 @@ def test_full_for_one_test_keeps_every_call_of_that_test_only(tmp_path):
 
 def test_a_bare_full_keeps_every_call_and_does_not_swallow_the_target(tmp_path):
     made(tmp_path)
-    ldr(tmp_path, "pytest", "--full", "test_app.py", expected=0)
+    ldr(tmp_path, "run", "--full", "test_app.py", expected=0)
     assert status(tmp_path)["mode"] == "full=*"
     assert kept(tmp_path, "test_app.py::test_one/app.py:f#20") == 1
     assert kept(tmp_path, "test_app.py::test_two/app.py:f#20") == 1
@@ -83,7 +83,7 @@ def test_a_bare_full_keeps_every_call_and_does_not_swallow_the_target(tmp_path):
 
 def test_full_must_name_a_test(tmp_path):
     made(tmp_path)
-    result = ldr(tmp_path, "pytest", "test_app.py", "--full=app.py")
+    result = ldr(tmp_path, "run", "test_app.py", "--full=app.py")
     assert result.returncode == 2 and "--full takes a pytest test" in result.stderr
 
 

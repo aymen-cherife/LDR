@@ -1,8 +1,8 @@
-"""The short result written to ``.ldr/last.json``.
+"""The short result written to ``.ldr/latest/result.json``.
 
-``last.json`` is a summary: it stays under ``LIMIT`` characters however large the run.
+``result.json`` is a summary: it stays under ``LIMIT`` characters however large the run.
 Whatever does not fit is kept whole in the run's SQLite database (table
-``run_sections``) and ``last.json`` says which parts were cut and how many entries each
+``run_sections``) and ``result.json`` says which parts were cut and how many entries each
 had. Nothing is dropped silently.
 """
 

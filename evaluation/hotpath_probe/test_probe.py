@@ -34,12 +34,12 @@ def test_machine_check_finishes_before_recording(tmp_path, monkeypatch):
 
     root = tmp_path / 'rich'
     (root / '.ldr').mkdir(parents=True)
-    (root / '.ldr' / 'last.json').write_text(json.dumps({
+    (root / '.ldr' / 'latest/result.json').write_text(json.dumps({
         'status': {'timing': {'execution_seconds': 1}, 'recorded_nodes': 1},
     }))
     monkeypatch.setitem(sys.modules, 'overhead', overhead)
     monkeypatch.setattr(overhead, 'build', lambda *_: (
-        root, [], [sys.executable, '-m', 'ldr', 'pytest', 'tests/test_text.py', '--'],
+        root, [], [sys.executable, '-m', 'ldr', 'run', 'tests/test_text.py', '--'],
     ))
     monkeypatch.setattr(overhead, 'environment', lambda *_: {'PYTHONPATH': ''})
     monkeypatch.setattr(overhead, 'clean', lambda *_: None)

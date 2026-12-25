@@ -53,7 +53,7 @@ def ldr(project, *args, expected=0):
 
 
 def report(project):
-    return json.loads((project / ".ldr" / "last.json").read_text(encoding="utf-8"))
+    return json.loads((project / ".ldr" / "latest/result.json").read_text(encoding="utf-8"))
 
 
 def test_every_call_of_a_run_over_5000_calls_is_in_the_report(tmp_path):
@@ -79,14 +79,15 @@ def test_a_failure_after_5000_calls_is_still_ranked_and_its_frame_is_listed(tmp_
     assert [frame["function"] for frame in failing] == ["explode"] and failing[0]["id"] == 12001
     assert "explode(n=1) ! ValueError: boom" in result.stdout
     assert [item["function"] for item in data["suggestions"]][:1] == ["explode"]
-    assert "[12000 recorded calls succeeded]" in result.stdout or "12000 recorded calls succeeded" in result.stdout
+    assert "12000 recorded call(s) outside this failure context" in result.stdout
+    assert ".ldr/traces.sqlite3" in result.stdout
 
 
 def test_without_a_tree_no_node_is_built_but_a_failure_still_gets_its_path(tmp_path):
     source = "def leaf(x):\n    return x\ndef top():\n    for i in range(3000):\n        leaf(i)\n    raise RuntimeError('late')\n"
     namespace = {}
     exec(compile(source, str(tmp_path / "prog.py"), "exec"), namespace)  # noqa: S102
-    recorder = tracer.Recorder([str(tmp_path)], build_tree=False)
+    recorder = tracer.Recorder([str(tmp_path)])
     recorder.start()
     try:
         try:

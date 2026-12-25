@@ -164,7 +164,7 @@ def ldr(project, *args, expected=0):
 
 
 def report(project):
-    return json.loads((project / ".ldr" / "last.json").read_text(encoding="utf-8"))["status"]
+    return json.loads((project / ".ldr" / "latest/result.json").read_text(encoding="utf-8"))["status"]
 
 
 def configured(tmp_path):

@@ -54,7 +54,7 @@ if sys.orig_argv[1:4]==['-m','ldr.supervisor','--run']:
  builtins.open=disk_open
 ''')
     (tmp_path/'app.py').write_text("print('unwritten program output',flush=True)\nraise SystemExit(7)\n")
-    result=processes.run([sys.executable,'-m','ldr','run','app.py','--timeout=0'],cwd=tmp_path,
+    result=processes.run([sys.executable,'-m','ldr','run','app.py'],cwd=tmp_path,
         env=dict(os.environ,PYTHONPATH=os.pathsep.join((str(hook),str(repo)))),capture_output=True,text=True)
     assert result.returncode==7,result.stdout+result.stderr
     assert result.stdout.count('unwritten program output')==1

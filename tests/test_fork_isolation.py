@@ -61,7 +61,7 @@ def test_queued_fork_child_finishes_without_writing_parent_records(tmp_path):
         "else:\n"
         " os.waitpid(pid,0)\n"
         " target(9999)\n")
-    launch(tmp_path, "run", "app.py", "--timeout=0")
+    launch(tmp_path, "run", "app.py")
     with sqlite3.connect(tmp_path / ".ldr/traces.sqlite3") as connection:
         assert connection.execute(
             "SELECT count(*) FROM call_records WHERE function='app.py:target'").fetchone()[0] == 1000
@@ -130,8 +130,8 @@ def test_spawn_child_is_disclosed_with_the_platform_blind_spot(tmp_path):
         "if __name__ == '__main__':\n"
         " p=multiprocessing.get_context('spawn').Process(target=child)\n"
         " p.start()\n p.join()\n assert p.exitcode == 0\n")
-    out, _ = launch(tmp_path, "run", "app.py", "--timeout=0")
-    counts = json.loads((tmp_path / ".ldr/last.json").read_text())["status"]["child_processes"]
+    out, _ = launch(tmp_path, "run", "app.py")
+    counts = json.loads((tmp_path / ".ldr/latest/result.json").read_text())["status"]["child_processes"]
     assert counts["fork_calls"] == 0
     assert counts["launch_attempts_seen"] == (1 if os.name == "nt" else 2 if sys.version_info >= (3, 14) else 0)
     assert "3.12/3.13" in counts["note"] and "may be missing" in out
